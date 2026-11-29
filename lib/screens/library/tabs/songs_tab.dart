@@ -7,7 +7,9 @@ import '../../../core/models/playlist_model.dart';
 import '../../../core/state/library.dart';
 import '../../../core/state/playback.dart';
 import '../../../core/state/playlists.dart';
+import '../../../core/state/settings.dart';
 import '../../../widgets/now_playing_indicator.dart';
+import '../../../widgets/queue_actions.dart';
 import '../../../widgets/song_artwork.dart';
 
 class SongsTab extends ConsumerStatefulWidget {
@@ -90,12 +92,21 @@ class _SongsTabState extends ConsumerState<SongsTab>
     if (_scrollController.hasClients) _scrollController.jumpTo(0);
   }
 
+  /// Names this list in the queue sheet ("Next from: ...").
+  String get _contextLabel {
+    if (!widget.musicFolderOnly) return 'Library';
+    final settings = ref.read(settingsProvider);
+    return settings.musicFolderPath == null
+        ? 'Music'
+        : settings.musicFolderLabel;
+  }
+
   Future<void> _playAll(List<SongModel> songs, {required bool shuffle}) async {
     final handler = ref.read(audioHandlerProvider);
     if (handler == null || songs.isEmpty) return;
     HapticFeedback.lightImpact();
     widget.onNavigateToPlayer();
-    await handler.playAll(songs, shuffle: shuffle);
+    await handler.playAll(songs, shuffle: shuffle, label: _contextLabel);
   }
 
   List<SongModel> _filter(List<SongModel> songs) {
@@ -129,7 +140,7 @@ class _SongsTabState extends ConsumerState<SongsTab>
 
     final tappedIndex = queueSongs.indexWhere((s) => s.id == song.id);
     if (tappedIndex != -1) {
-      handler.setQueue(queueSongs);
+      handler.setQueue(queueSongs, label: _contextLabel);
       await handler.playSongAt(tappedIndex);
     } else {
       await handler.playSong(song);
@@ -472,6 +483,20 @@ class _SongsTabState extends ConsumerState<SongsTab>
                     // Queue the whole tab, not just the search results.
                     onTap: () => _play(queue, song),
                     onAddToPlaylist: () => _addSongToPlaylist(song),
+                    onPlayNext: () => addSongsToQueue(
+                      context,
+                      ref,
+                      [song],
+                      next: true,
+                      label: _contextLabel,
+                    ),
+                    onAddToQueue: () => addSongsToQueue(
+                      context,
+                      ref,
+                      [song],
+                      next: false,
+                      label: _contextLabel,
+                    ),
                   );
                 },
               ),
@@ -560,6 +585,8 @@ class _SongTile extends ConsumerWidget {
     required this.animationIndex,
     required this.onTap,
     required this.onAddToPlaylist,
+    required this.onPlayNext,
+    required this.onAddToQueue,
     this.number,
   });
 
@@ -572,6 +599,8 @@ class _SongTile extends ConsumerWidget {
   final int? animationIndex;
   final VoidCallback onTap;
   final VoidCallback onAddToPlaylist;
+  final VoidCallback onPlayNext;
+  final VoidCallback onAddToQueue;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -579,6 +608,7 @@ class _SongTile extends ConsumerWidget {
     final isDark = theme.brightness == Brightness.dark;
     final fav = ref.watch(isFavouriteProvider(song.id));
     final isCurrent = ref.watch(isCurrentMediaProvider('${song.id}'));
+    final queueOn = ref.watch(spotifyQueueProvider);
 
     final row = Material(
       color: Colors.transparent,
@@ -716,9 +746,11 @@ class _SongTile extends ConsumerWidget {
                 onSelected: (action) => switch (action) {
                   _SongAction.play => onTap(),
                   _SongAction.addToPlaylist => onAddToPlaylist(),
+                  _SongAction.playNext => onPlayNext(),
+                  _SongAction.addToQueue => onAddToQueue(),
                 },
-                itemBuilder: (_) => const [
-                  PopupMenuItem(
+                itemBuilder: (_) => [
+                  const PopupMenuItem(
                     value: _SongAction.play,
                     child: ListTile(
                       leading: Icon(Icons.play_arrow_rounded),
@@ -726,7 +758,25 @@ class _SongTile extends ConsumerWidget {
                       contentPadding: EdgeInsets.zero,
                     ),
                   ),
-                  PopupMenuItem(
+                  if (queueOn) ...const [
+                    PopupMenuItem(
+                      value: _SongAction.playNext,
+                      child: ListTile(
+                        leading: Icon(Icons.playlist_play),
+                        title: Text('Play next'),
+                        contentPadding: EdgeInsets.zero,
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: _SongAction.addToQueue,
+                      child: ListTile(
+                        leading: Icon(Icons.queue_music),
+                        title: Text('Add to queue'),
+                        contentPadding: EdgeInsets.zero,
+                      ),
+                    ),
+                  ],
+                  const PopupMenuItem(
                     value: _SongAction.addToPlaylist,
                     child: ListTile(
                       leading: Icon(Icons.playlist_add),
@@ -760,7 +810,7 @@ class _SongTile extends ConsumerWidget {
   }
 }
 
-enum _SongAction { play, addToPlaylist }
+enum _SongAction { play, playNext, addToQueue, addToPlaylist }
 
 /// A row of the Music tab: a letter heading or a numbered song.
 sealed class _Entry {

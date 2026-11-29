@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:just_audio/just_audio.dart' show LoopMode;
 
 import '../services/audio_handler.dart';
+import '../services/play_queue.dart' show QueueSnapshot;
 
 /// The app's audio handler, or null if the audio service failed to start.
 /// Attached in `main` before `runApp`.
@@ -74,4 +75,11 @@ final shuffleEnabledProvider = StreamProvider<bool>((ref) {
 final upNextProvider = StreamProvider<UpNext>((ref) {
   final handler = ref.watch(audioHandlerProvider);
   return handler?.upNextStream ?? Stream.value(UpNext.empty);
+});
+
+/// What the Spotify-style queue sheet shows: now playing, the songs queued by
+/// hand and the rest of the context.
+final queueSnapshotProvider = StreamProvider<QueueSnapshot>((ref) {
+  final handler = ref.watch(audioHandlerProvider);
+  return handler?.queueSnapshotStream ?? Stream.value(QueueSnapshot.empty);
 });

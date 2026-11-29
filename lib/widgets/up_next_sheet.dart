@@ -5,16 +5,24 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/services/audio_handler.dart' show UpNext;
 import '../core/state/playback.dart';
 import 'now_playing_indicator.dart';
+import 'queue_actions.dart';
+import 'queue_sheet.dart';
 import 'song_artwork.dart';
 
 /// Bottom sheet listing the queue in play order (shuffled when shuffle is
-/// on). Opens scrolled to the playing song; tapping a song plays it.
+/// on). Opens scrolled to the playing song; tapping a song plays it. With the
+/// Spotify-style queue on (Settings → Playback) it is the editable [QueueSheet]
+/// instead.
 Future<void> showUpNextSheet(BuildContext context) {
   return showModalBottomSheet<void>(
     context: context,
     showDragHandle: true,
     isScrollControlled: true,
-    builder: (_) => const _UpNextSheet(),
+    builder: (_) => Consumer(
+      builder: (context, ref, _) => ref.watch(spotifyQueueProvider)
+          ? const QueueSheet()
+          : const _UpNextSheet(),
+    ),
   );
 }
 

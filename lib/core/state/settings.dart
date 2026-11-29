@@ -22,6 +22,7 @@ class AppSettings {
     this.resumeAfterCall = true,
     this.resumeLastSong = true,
     this.stopOnAppSwipe = false,
+    this.spotifyQueue = true,
     this.seekButtonsInNotification = true,
     this.playbackSpeed = 1.0,
     this.seekIntervalSeconds = defaultSeekIntervalSeconds,
@@ -45,6 +46,10 @@ class AppSettings {
 
   /// Stop playback when the app is swiped away from recents.
   final bool stopOnAppSwipe;
+
+  /// Spotify-style queue: "Play next" / "Add to queue" and an editable queue
+  /// sheet. Off: the plain read-only "Up next" list.
+  final bool spotifyQueue;
 
   /// Show back / forward seek buttons (e.g. ⟲10 / ⟳10) in the media
   /// notification, lock screen and system media controls. On by default.
@@ -137,6 +142,7 @@ class AppSettings {
     bool? resumeAfterCall,
     bool? resumeLastSong,
     bool? stopOnAppSwipe,
+    bool? spotifyQueue,
     bool? seekButtonsInNotification,
     double? playbackSpeed,
     int? seekIntervalSeconds,
@@ -152,6 +158,7 @@ class AppSettings {
       resumeAfterCall: resumeAfterCall ?? this.resumeAfterCall,
       resumeLastSong: resumeLastSong ?? this.resumeLastSong,
       stopOnAppSwipe: stopOnAppSwipe ?? this.stopOnAppSwipe,
+      spotifyQueue: spotifyQueue ?? this.spotifyQueue,
       seekButtonsInNotification:
           seekButtonsInNotification ?? this.seekButtonsInNotification,
       playbackSpeed: playbackSpeed ?? this.playbackSpeed,
@@ -174,6 +181,7 @@ class SettingsNotifier extends Notifier<AppSettings> {
   static const _kResumeAfterCall = 'settings.resumeAfterCall';
   static const _kResumeLastSong = 'settings.resumeLastSong';
   static const _kStopOnAppSwipe = 'settings.stopOnAppSwipe';
+  static const _kSpotifyQueue = 'settings.spotifyQueue';
   static const _kSeekButtons = 'settings.seekButtonsInNotification';
   static const _kPlaybackSpeed = 'settings.playbackSpeed';
   static const _kSeekInterval = 'settings.seekIntervalSeconds';
@@ -194,6 +202,7 @@ class SettingsNotifier extends Notifier<AppSettings> {
       resumeAfterCall: prefs.getBool(_kResumeAfterCall) ?? true,
       resumeLastSong: prefs.getBool(_kResumeLastSong) ?? true,
       stopOnAppSwipe: prefs.getBool(_kStopOnAppSwipe) ?? false,
+      spotifyQueue: prefs.getBool(_kSpotifyQueue) ?? true,
       seekButtonsInNotification: prefs.getBool(_kSeekButtons) ?? true,
       playbackSpeed: prefs.getDouble(_kPlaybackSpeed) ?? 1.0,
       seekIntervalSeconds: AppSettings.sanitizeSeekInterval(
@@ -229,6 +238,11 @@ class SettingsNotifier extends Notifier<AppSettings> {
   Future<void> setStopOnAppSwipe(bool v) {
     state = state.copyWith(stopOnAppSwipe: v);
     return _prefs.setBool(_kStopOnAppSwipe, v);
+  }
+
+  Future<void> setSpotifyQueue(bool v) {
+    state = state.copyWith(spotifyQueue: v);
+    return _prefs.setBool(_kSpotifyQueue, v);
   }
 
   Future<void> setSeekButtonsInNotification(bool v) {

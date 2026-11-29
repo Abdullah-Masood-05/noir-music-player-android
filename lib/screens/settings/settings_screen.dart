@@ -106,6 +106,15 @@ class SettingsScreen extends ConsumerWidget {
                   onChanged: notifier.setResumeLastSong,
                 ),
                 SwitchListTile(
+                  secondary: const Icon(Icons.queue_music),
+                  title: const Text('Spotify-style queue'),
+                  subtitle: const Text(
+                    'Play next / Add to queue and an editable queue',
+                  ),
+                  value: settings.spotifyQueue,
+                  onChanged: notifier.setSpotifyQueue,
+                ),
+                SwitchListTile(
                   secondary: const Icon(Icons.swipe),
                   title: const Text('Stop on application swipe'),
                   subtitle: const Text(
