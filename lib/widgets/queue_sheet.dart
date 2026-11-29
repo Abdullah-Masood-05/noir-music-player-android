@@ -9,7 +9,7 @@ import 'now_playing_indicator.dart';
 import 'song_artwork.dart';
 
 /// The Spotify-style queue: "Now playing", "Next in queue" (songs added by
-/// hand) and "Next from: <where the music came from>". Rows can be dragged
+/// hand) and "Next from" (where the music came from). Rows can be dragged
 /// to reorder, swiped left to remove and tapped to play; Edit selects several
 /// to remove or move to the top.
 class QueueSheet extends ConsumerStatefulWidget {

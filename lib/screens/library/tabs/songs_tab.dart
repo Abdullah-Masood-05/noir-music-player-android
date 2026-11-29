@@ -96,7 +96,9 @@ class _SongsTabState extends ConsumerState<SongsTab>
   String get _contextLabel {
     if (!widget.musicFolderOnly) return 'Library';
     final settings = ref.read(settingsProvider);
-    return settings.musicFolderPath == null ? 'Music' : settings.musicFolderLabel;
+    return settings.musicFolderPath == null
+        ? 'Music'
+        : settings.musicFolderLabel;
   }
 
   Future<void> _playAll(List<SongModel> songs, {required bool shuffle}) async {

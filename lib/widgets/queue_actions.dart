@@ -75,7 +75,9 @@ Future<void> addSongsToQueue(
   final text = switch (result) {
     QueueAddResult.startedPlaying => 'Playing',
     _ when songs.length > 1 =>
-      next ? 'Playing ${songs.length} songs next' : 'Added ${songs.length} songs to queue',
+      next
+          ? 'Playing ${songs.length} songs next'
+          : 'Added ${songs.length} songs to queue',
     _ => next ? 'Playing next' : 'Added to queue',
   };
   messenger.hideCurrentSnackBar();

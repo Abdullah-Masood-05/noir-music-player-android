@@ -1195,7 +1195,9 @@ class AudioPlayerHandler extends BaseAudioHandler {
       _loaded.removeRange(start, start + removeCount);
     }
     if (add.isNotEmpty) {
-      await _player.insertAudioSources(start, [for (final e in add) _sourceOf(e)]);
+      await _player.insertAudioSources(start, [
+        for (final e in add) _sourceOf(e),
+      ]);
       _loaded.insertAll(start, [for (final e in add) e.uid]);
     }
     return true;
@@ -1226,7 +1228,9 @@ class AudioPlayerHandler extends BaseAudioHandler {
   void _persistManual() {
     if (!_queueMode) return;
     final data = PlayQueue.encodeSongs(_model.manualSongs);
-    SharedPreferences.getInstance().then((p) => p.setString(_kManualQueue, data));
+    SharedPreferences.getInstance().then(
+      (p) => p.setString(_kManualQueue, data),
+    );
   }
 
   Future<void> _startPlayback() async {
