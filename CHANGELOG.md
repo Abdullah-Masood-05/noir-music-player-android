@@ -3,13 +3,17 @@
 Release notes for Noir Player. Each `## [x.y.z] - Title` section becomes the
 notes of the matching GitHub release.
 
-## [2.4.1] - Library fix
+## [2.5.0] - Spotify-style queue
 
-### 🛠️ Fixes
-- **Your library loads again.** In 2.4.0 the Music and Audio tabs could show "Could not load songs" (`lateinit property context has not been initialized`). The music-library plugin is back to the version 2.3.0 used. The new YouTube Music search from 2.4.0 stays.
+### 🎶 New: a queue like Spotify's
+- **Play next and Add to queue.** Every song menu in your library, playlists, albums and artists now has "Play next" (top of your queue) and "Add to queue" (end of your queue). Whole playlists, albums and artists can be queued with "Queue all songs".
+- **Swipe right to queue.** On the Music tab and on playlist, album and artist songs, swipe a song to the right to add it to your queue.
+- **An editable queue.** The queue screen shows "Now playing", "Next in queue" and "Next from: …" (the playlist or album you started). Drag songs to reorder them, swipe left to remove one, "Clear queue" to empty your queue, or tap Edit to tick several songs and remove them or move them up.
+- **Your queue comes first.** Queued songs play before the rest of the list, in the order you chose. Shuffle never moves them, they stay when you start another playlist or album (and after a Discover song), and they're still there after you restart the app.
+- **Prefer the old way?** Turn off **Settings → Playback → Spotify-style queue** to go back to the simple "Up next" list.
 
 ### 📦 Installing
-- **2.4.1 updates over 2.4.0 and 2.3.0 in place.** Your playlists and settings stay as they are.
+- **2.5.0 updates over 2.4.0 in place.** Your playlists and settings stay as they are.
 
 ## [2.4.0] - Discover search ranked by YouTube Music
 
