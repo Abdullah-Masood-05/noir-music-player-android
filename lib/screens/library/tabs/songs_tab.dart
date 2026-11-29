@@ -497,6 +497,8 @@ class _SongsTabState extends ConsumerState<SongsTab>
                       next: false,
                       label: _contextLabel,
                     ),
+                    // Only the Music tab: swipe a song left to queue it.
+                    swipeToQueue: widget.musicFolderOnly,
                   );
                 },
               ),
@@ -588,6 +590,7 @@ class _SongTile extends ConsumerWidget {
     required this.onPlayNext,
     required this.onAddToQueue,
     this.number,
+    this.swipeToQueue = false,
   });
 
   final SongModel song;
@@ -601,6 +604,9 @@ class _SongTile extends ConsumerWidget {
   final VoidCallback onAddToPlaylist;
   final VoidCallback onPlayNext;
   final VoidCallback onAddToQueue;
+
+  /// Swipe the row left to add the song to the queue (Music tab only).
+  final bool swipeToQueue;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -793,7 +799,23 @@ class _SongTile extends ConsumerWidget {
     );
 
     final index = animationIndex;
-    if (index == null) return row;
+    final swipeable = swipeToQueue && queueOn
+        ? Dismissible(
+            key: ValueKey('queue-swipe-${song.id}'),
+            direction: DismissDirection.endToStart,
+            // Queue past a third of the row's width; the row stays.
+            dismissThresholds: const {DismissDirection.endToStart: 0.33},
+            confirmDismiss: (_) async {
+              HapticFeedback.lightImpact();
+              onAddToQueue();
+              return false;
+            },
+            background: const SizedBox.shrink(),
+            secondaryBackground: const _QueueSwipeBackground(),
+            child: row,
+          )
+        : row;
+    if (index == null) return swipeable;
     return TweenAnimationBuilder<double>(
       duration: Duration(milliseconds: 200 + index * 30),
       tween: Tween(begin: 0.0, end: 1.0),
@@ -805,7 +827,33 @@ class _SongTile extends ConsumerWidget {
           child: child,
         ),
       ),
-      child: row,
+      child: swipeable,
+    );
+  }
+}
+
+/// Shown behind a Music tab row while it is swiped left to queue it.
+class _QueueSwipeBackground extends StatelessWidget {
+  const _QueueSwipeBackground();
+
+  @override
+  Widget build(BuildContext context) {
+    final color = Theme.of(context).colorScheme.primary;
+    return Container(
+      color: color.withValues(alpha: 0.18),
+      alignment: Alignment.centerRight,
+      padding: const EdgeInsets.only(right: 24),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            'Add to queue',
+            style: TextStyle(color: color, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(width: 8),
+          Icon(Icons.queue_music, color: color),
+        ],
+      ),
     );
   }
 }
