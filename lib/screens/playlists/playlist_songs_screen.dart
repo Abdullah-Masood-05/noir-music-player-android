@@ -6,6 +6,7 @@ import '../../core/models/playlist_model.dart';
 import '../../core/state/playback.dart';
 import '../../core/state/playlists.dart';
 import '../../core/theme/app_theme.dart';
+import '../../widgets/queue_actions.dart';
 import '../../widgets/song_artwork.dart';
 
 class PlaylistSongsScreen extends ConsumerWidget {
@@ -28,7 +29,7 @@ class PlaylistSongsScreen extends ConsumerWidget {
   ) {
     final handler = ref.read(audioHandlerProvider);
     if (handler != null) {
-      handler.setQueue(playlist.songs);
+      handler.setQueue(playlist.songs, label: playlist.name);
       handler.playSongAt(index);
     }
     Navigator.pop(context);
@@ -77,6 +78,7 @@ class PlaylistSongsScreen extends ConsumerWidget {
         (all) => all.where((p) => p.name == playlistName).firstOrNull,
       ),
     );
+    final queueOn = ref.watch(spotifyQueueProvider);
 
     return Scaffold(
       extendBodyBehindAppBar: true,
@@ -84,6 +86,18 @@ class PlaylistSongsScreen extends ConsumerWidget {
         backgroundColor: Colors.transparent,
         title: Text(playlistName),
         actions: [
+          // Queue every song of the playlist.
+          if (queueOn && playlist != null && playlist.songs.isNotEmpty)
+            QueueMenuButton(
+              tooltip: 'Queue all songs',
+              onSelected: (action) => addSongsToQueue(
+                context,
+                ref,
+                playlist.songs,
+                next: action == QueueMenuAction.playNext,
+                label: playlistName,
+              ),
+            ),
           if (playlist?.isFavourite ?? false)
             Padding(
               padding: const EdgeInsets.only(right: 12),
@@ -100,7 +114,7 @@ class PlaylistSongsScreen extends ConsumerWidget {
                   style: theme.textTheme.bodyMedium,
                 ),
               )
-            : _songs(context, ref, theme, playlist),
+            : _songs(context, ref, theme, playlist, queueOn),
       ),
     );
   }
@@ -110,6 +124,7 @@ class PlaylistSongsScreen extends ConsumerWidget {
     WidgetRef ref,
     ThemeData theme,
     PlaylistModel playlist,
+    bool queueOn,
   ) {
     final songs = playlist.songs;
     if (songs.isEmpty) {
@@ -145,7 +160,7 @@ class PlaylistSongsScreen extends ConsumerWidget {
       itemCount: songs.length,
       itemBuilder: (context, index) {
         final song = songs[index];
-        return ListTile(
+        final tile = ListTile(
           key: ValueKey(song.id),
           onTap: () => _play(context, ref, playlist, index),
           leading: SongArtwork(
@@ -170,13 +185,51 @@ class PlaylistSongsScreen extends ConsumerWidget {
                 _formatDuration(song.duration ?? 0),
                 style: theme.textTheme.bodySmall,
               ),
+              if (queueOn)
+                QueueMenuButton(
+                  onSelected: (action) => addSongsToQueue(
+                    context,
+                    ref,
+                    [song],
+                    next: action == QueueMenuAction.playNext,
+                    label: playlistName,
+                  ),
+                ),
               IconButton(
                 icon: const Icon(Icons.remove_circle_outline),
                 onPressed: () => _confirmRemove(context, ref, playlist, song),
               ),
             ],
           ),
-        ).animate().fadeIn(
+        );
+        // Swipe right to add the song to the end of the queue.
+        final row = queueOn
+            ? Dismissible(
+                key: ValueKey('queue-${song.id}'),
+                direction: DismissDirection.startToEnd,
+                confirmDismiss: (_) async {
+                  await addSongsToQueue(
+                    context,
+                    ref,
+                    [song],
+                    next: false,
+                    label: playlistName,
+                  );
+                  return false; // the row stays; it only queues the song
+                },
+                background: Container(
+                  color: theme.colorScheme.primary.withValues(alpha: 0.18),
+                  alignment: Alignment.centerLeft,
+                  padding: const EdgeInsets.only(left: 24),
+                  child: Icon(
+                    Icons.queue_music,
+                    color: theme.colorScheme.primary,
+                  ),
+                ),
+                child: tile,
+              )
+            : tile;
+        return row.animate().fadeIn(
           duration: 250.ms,
           delay: (index.clamp(0, 10) * 40).ms,
         );

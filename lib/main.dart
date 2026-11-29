@@ -35,6 +35,9 @@ Future<void> main() async {
     final handler = await initAudioService(container);
     container.read(audioHandlerProvider.notifier).attach(handler);
 
+    // Songs queued by hand survive a restart (when the queue is on).
+    await handler.restoreManualQueue();
+
     // Restore the last played song (paused) if enabled.
     if (container.read(settingsProvider).resumeLastSong) {
       await handler.restoreLastSong();

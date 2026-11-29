@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/playlist_model.dart';
 import 'media_controls.dart';
 import 'now_playing.dart';
+import 'play_queue.dart';
 import '../state/settings.dart';
 
 /// Starts the audio service. The handler reads and updates settings through
@@ -63,6 +64,18 @@ class UpNext {
   final int currentPosition;
 }
 
+/// What happened when a song was sent to the queue.
+enum QueueAddResult {
+  /// Added to the queue.
+  queued,
+
+  /// Nothing was playing, so the song started playing instead.
+  startedPlaying,
+
+  /// The Spotify-style queue is off, or there was nothing to add.
+  ignored,
+}
+
 class AudioPlayerHandler extends BaseAudioHandler {
   final ProviderContainer _container;
 
@@ -106,10 +119,52 @@ class AudioPlayerHandler extends BaseAudioHandler {
   /// position with the not-yet-restored one.
   bool _restoring = false;
 
+  // ---------------------------------------------------------------------------
+  // Spotify-style queue state (used only while the setting is on)
+  // ---------------------------------------------------------------------------
+
+  /// Whether the Spotify-style queue is in use. Follows the setting.
+  bool _queueMode = false;
+
+  /// The ordering rules: context + manual queue. When [_queueMode] is on, the
+  /// just_audio playlist always holds [PlayQueue.playOrder] and just_audio's
+  /// own shuffle stays off (shuffling is done by the model instead).
+  PlayQueue _model = PlayQueue();
+
+  /// Entry ids of the sources loaded in the player, in playlist order. The
+  /// handler is the only thing that changes the playlist, so this mirrors it.
+  List<int> _loaded = [];
+
+  /// True once the player's playlist was built from [_model].
+  bool _sourcesLoaded = false;
+
+  /// Songs handed to [setQueue], played by [playSongAt].
+  List<dynamic> _pendingSongs = const [];
+  String? _pendingLabel;
+
+  /// The list the current context was started from, so tapping another song
+  /// of it only seeks instead of rebuilding the playlist.
+  List<dynamic>? _loadedSongs;
+
+  /// Queue edits run one at a time, in order.
+  Future<void> _chain = Future.value();
+
+  final StreamController<bool> _shuffleCtl = StreamController.broadcast();
+  final StreamController<QueueSnapshot> _snapshotCtl =
+      StreamController.broadcast();
+  QueueSnapshot _snapshot = QueueSnapshot.empty;
+  Timer? _publishTimer;
+
+  static const _kManualQueue = 'playback.manualQueue';
+
+  /// MediaItem extra holding the queue entry id of a source.
+  static const _kUidExtra = 'uid';
+
   Stream<Duration> get positionStream => _player.positionStream;
   Stream<Duration?> get durationStream => _player.durationStream;
 
   AudioPlayerHandler(this._container) {
+    _queueMode = _settings.spotifyQueue;
     _player.setLoopMode(LoopMode.all);
     _player.setSpeed(_settings.playbackSpeed);
     _configureAudioSession();
@@ -149,7 +204,17 @@ class AudioPlayerHandler extends BaseAudioHandler {
 
     // Reflect loop / shuffle changes in the published state immediately.
     _player.loopModeStream.listen((_) => _broadcastState());
-    _player.shuffleModeEnabledStream.listen((_) => _broadcastState());
+    _player.shuffleModeEnabledStream.listen((enabled) {
+      if (!_queueMode) _shuffleCtl.add(enabled);
+      _broadcastState();
+    });
+
+    // The queue follows the player: when it moves to another song, the song
+    // it left (if it was queued by hand) leaves the queue.
+    _player.currentIndexStream.listen(
+      (_) => _run(_syncTask),
+      onError: (Object e, StackTrace st) {},
+    );
 
     // Rebuild the media controls as soon as the seek settings change, not on
     // the next playback event.
@@ -168,6 +233,10 @@ class AudioPlayerHandler extends BaseAudioHandler {
   int? _shownSeekSeconds;
 
   void _onSettingsChanged(AppSettings settings) {
+    if (settings.spotifyQueue != _queueMode) {
+      _queueMode = settings.spotifyQueue;
+      _run(_queueMode ? _enterQueueMode : _leaveQueueMode);
+    }
     if (settings.seekButtonsInNotification != _shownSeekButtons ||
         settings.seekIntervalSeconds != _shownSeekSeconds) {
       _broadcastState();
@@ -200,7 +269,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
         bufferedPosition: _player.bufferedPosition,
         speed: _player.speed,
         repeatMode: _repeatMode(),
-        shuffleMode: _player.shuffleModeEnabled
+        shuffleMode: shuffleEnabled
             ? AudioServiceShuffleMode.all
             : AudioServiceShuffleMode.none,
         queueIndex: event?.currentIndex ?? _player.currentIndex,
@@ -368,7 +437,14 @@ class AudioPlayerHandler extends BaseAudioHandler {
   // Public queue API (used by the UI screens)
   // ---------------------------------------------------------------------------
 
-  void setQueue(List<dynamic> songs) {
+  /// Sets the songs [playSongAt] plays from. [label] names where they come
+  /// from (a playlist, an album...) for the queue sheet.
+  void setQueue(List<dynamic> songs, {String? label}) {
+    if (_queueMode) {
+      _pendingSongs = songs;
+      _pendingLabel = label;
+      return;
+    }
     _songs = songs;
     _sourceMatchesQueue = false;
     queue.add(songs.map(_toMediaItem).toList());
@@ -376,6 +452,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
   }
 
   Future<void> playSongAt(int index) async {
+    if (_queueMode) return _playPendingAt(index);
     if (_songs.isEmpty || index < 0 || index >= _songs.length) return;
 
     try {
@@ -405,8 +482,8 @@ class AudioPlayerHandler extends BaseAudioHandler {
   }
 
   /// Play a single song (wraps it in a one-item queue).
-  Future<void> playSong(dynamic song) async {
-    setQueue([song]);
+  Future<void> playSong(dynamic song, {String? label}) async {
+    setQueue([song], label: label);
     await playSongAt(0);
   }
 
@@ -416,6 +493,9 @@ class AudioPlayerHandler extends BaseAudioHandler {
   ///
   /// [source] builds the audio source for links that need more than a plain
   /// GET (YouTube's, fetched the way NewPipe does).
+  ///
+  /// With the Spotify-style queue on, the stream replaces the context but the
+  /// songs queued by hand stay and play after it.
   Future<void> playStream({
     required String id,
     required String url,
@@ -424,6 +504,34 @@ class AudioPlayerHandler extends BaseAudioHandler {
     String? artUri,
     AudioSource Function(MediaItem item)? source,
   }) async {
+    if (_queueMode) {
+      await _enqueue(() async {
+        final entry = _model.startContext([
+          QueueSong(
+            id: id,
+            title: title,
+            artist: artist,
+            album: 'Discover',
+            artUri: (artUri != null && artUri.isNotEmpty) ? artUri : null,
+          ),
+        ], 0).first;
+        _loadedSongs = null;
+        final item = _mediaItemOf(entry);
+        mediaItem.add(item);
+        await _loadFromModel(
+          currentSource:
+              source?.call(item) ?? AudioSource.uri(Uri.parse(url), tag: item),
+        );
+      });
+      _playIntent = true;
+      await _reclaimFocusIfLost();
+      unawaited(
+        _player.play().catchError((Object e) {
+          if (kDebugMode) debugPrint('Discover playback stopped: $e');
+        }),
+      );
+      return;
+    }
     final item = MediaItem(
       id: id,
       title: title,
@@ -456,9 +564,22 @@ class AudioPlayerHandler extends BaseAudioHandler {
   }
 
   /// Play [songs] from the start, or in a random order from a random song.
-  Future<void> playAll(List<dynamic> songs, {bool shuffle = false}) async {
+  Future<void> playAll(
+    List<dynamic> songs, {
+    bool shuffle = false,
+    String? label,
+  }) async {
     if (songs.isEmpty) return;
-    setQueue(songs);
+    if (_queueMode) {
+      await _playContext(
+        songs,
+        shuffle ? Random().nextInt(songs.length) : 0,
+        label: label,
+        shuffle: shuffle,
+      );
+      return;
+    }
+    setQueue(songs, label: label);
     await playSongAt(shuffle ? Random().nextInt(songs.length) : 0);
     if (shuffle) {
       // Shuffle around the song now playing, so it stays first.
@@ -500,7 +621,9 @@ class AudioPlayerHandler extends BaseAudioHandler {
     final withArt = current.copyWith(artUri: artUri);
     mediaItem.add(withArt);
     final items = queue.value;
-    if (items.length == 1 && items.first.id == id) queue.add([withArt]);
+    if (items.isNotEmpty && items.first.id == id) {
+      queue.add([withArt, ...items.skip(1)]);
+    }
   }
 
   /// After the Discover stream [id] failed to load: stop, and clear it from
@@ -515,6 +638,14 @@ class AudioPlayerHandler extends BaseAudioHandler {
     queue.add(const []);
     _songs = [];
     _sourceMatchesQueue = false;
+    if (_queueMode) {
+      // The songs queued by hand stay; the failed stream was the context.
+      _model.clearContext();
+      _sourcesLoaded = false;
+      _loaded = [];
+      _loadedSongs = null;
+      _emitSnapshot();
+    }
   }
 
   Future<void> playNext() => _player.seekToNext();
@@ -526,9 +657,13 @@ class AudioPlayerHandler extends BaseAudioHandler {
   // ---------------------------------------------------------------------------
 
   Stream<LoopMode> get loopModeStream => _player.loopModeStream;
-  Stream<bool> get shuffleModeStream => _player.shuffleModeEnabledStream;
+  Stream<bool> get shuffleModeStream async* {
+    yield shuffleEnabled;
+    yield* _shuffleCtl.stream;
+  }
   LoopMode get loopMode => _player.loopMode;
-  bool get shuffleEnabled => _player.shuffleModeEnabled;
+  bool get shuffleEnabled =>
+      _queueMode ? _model.shuffle : _player.shuffleModeEnabled;
 
   /// Cycle repeat mode: all → one → off → all.
   Future<void> cycleRepeatMode() {
@@ -541,6 +676,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
   }
 
   Future<void> toggleShuffle() async {
+    if (_queueMode) return _setQueueShuffle(!_model.shuffle);
     final enabled = !_player.shuffleModeEnabled;
     if (enabled) await _player.shuffle();
     await _player.setShuffleModeEnabled(enabled);
@@ -564,6 +700,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
   @override
   Future<void> setShuffleMode(AudioServiceShuffleMode shuffleMode) async {
     final enabled = shuffleMode != AudioServiceShuffleMode.none;
+    if (_queueMode) return _setQueueShuffle(enabled);
     if (enabled) await _player.shuffle();
     await _player.setShuffleModeEnabled(enabled);
   }
@@ -579,7 +716,20 @@ class AudioPlayerHandler extends BaseAudioHandler {
   Future<void> skipToPrevious() => _player.seekToPrevious();
 
   @override
-  Future<void> skipToQueueItem(int index) => playSongAt(index);
+  Future<void> skipToQueueItem(int index) async {
+    if (_queueMode) {
+      // The published queue is the real play order, so this is a player index.
+      await _run(() => _player.seek(Duration.zero, index: index));
+      return _startPlayback();
+    }
+    if (_songs.isEmpty && index >= 0 && index < _player.sequence.length) {
+      // The queue was loaded without the app's own list (the setting was just
+      // switched off): the sheet's indices are player indices.
+      await _player.seek(Duration.zero, index: index);
+      return _startPlayback();
+    }
+    return playSongAt(index);
+  }
 
   @override
   Future<void> play() async {
@@ -775,19 +925,27 @@ class AudioPlayerHandler extends BaseAudioHandler {
         extras: {_kPathExtra: path},
       );
 
-      queue.add([item]);
+      final position = Duration(milliseconds: (data['positionMs'] ?? 0) as int);
       mediaItem.add(item);
-      await _player.setAudioSources(
-        [AudioSource.uri(Uri.file(path), tag: item)],
-        initialIndex: 0,
-        initialPosition: Duration(
-          milliseconds: (data['positionMs'] ?? 0) as int,
-        ),
-      );
-      _initEqualizer();
-      // The next library tap rebuilds the real queue.
-      _sourceMatchesQueue = false;
-      _songs = [];
+      if (_queueMode) {
+        // The restored song is the context; the saved queue plays after it.
+        await _enqueue(() async {
+          _model.startContext([_songFromItem(item)], 0);
+          _loadedSongs = null;
+          await _loadFromModel(position: position);
+        });
+      } else {
+        queue.add([item]);
+        await _player.setAudioSources(
+          [AudioSource.uri(Uri.file(path), tag: item)],
+          initialIndex: 0,
+          initialPosition: position,
+        );
+        _initEqualizer();
+        // The next library tap rebuilds the real queue.
+        _sourceMatchesQueue = false;
+        _songs = [];
+      }
 
       // Restore the artwork too, so the paused notification / lock screen /
       // Now Bar shows the cover instead of a blank tile until the next track.
@@ -797,9 +955,9 @@ class AudioPlayerHandler extends BaseAudioHandler {
         final current = mediaItem.value;
         if (uri != null && current != null && current.id == item.id) {
           final withArt = current.copyWith(artUri: uri);
-          // Only touch the queue if it is still the one-item restore queue.
-          if (queue.value.length == 1 && queue.value.first.id == item.id) {
-            queue.add([withArt]);
+          // Only touch the queue if it still starts with the restored song.
+          if (queue.value.isNotEmpty && queue.value.first.id == item.id) {
+            queue.add([withArt, ...queue.value.skip(1)]);
           }
           mediaItem.add(withArt);
         }
@@ -809,6 +967,488 @@ class AudioPlayerHandler extends BaseAudioHandler {
     } finally {
       _restoring = false;
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Spotify-style queue
+  //
+  // While the setting is on, the just_audio playlist always holds the play
+  // order of [_model] (context + songs queued by hand), and just_audio's own
+  // shuffle stays off: shuffling is done by the model, so what the queue sheet
+  // shows, what skip next / previous do and what the notification lists are
+  // always the same order. Edits change the playlist in place (insert /
+  // remove), never rebuild it, so the song playing is not interrupted.
+  // ---------------------------------------------------------------------------
+
+  /// What the queue sheet shows. Emits the current state first.
+  Stream<QueueSnapshot> get queueSnapshotStream async* {
+    yield _snapshot;
+    yield* _snapshotCtl.stream;
+  }
+
+  void _emitSnapshot() {
+    _snapshot = _model.snapshot();
+    if (!_snapshotCtl.isClosed) _snapshotCtl.add(_snapshot);
+  }
+
+  /// Runs [task] after the queue edits before it, so edits never overlap.
+  Future<T> _enqueue<T>(Future<T> Function() task) {
+    final result = _chain.then((_) => task());
+    _chain = result.then<void>((_) {}, onError: (Object e, StackTrace st) {});
+    return result;
+  }
+
+  /// [_enqueue] for work nobody waits on: an error is logged, not thrown.
+  Future<void> _run(Future<void> Function() task) =>
+      _enqueue(task).catchError((Object e) {
+        debugPrint('❌ Queue update failed: $e');
+      });
+
+  QueueSong _songOf(dynamic song) {
+    if (song is SongModel) {
+      return QueueSong(
+        id: song.id.toString(),
+        title: song.title,
+        artist: _cleanTag(song.artist) ?? 'Unknown Artist',
+        album: _cleanTag(song.album) ?? '',
+        path: song.data,
+        durationMs: song.duration,
+      );
+    } else if (song is PlaylistSong) {
+      return QueueSong(
+        id: song.id.toString(),
+        title: song.title,
+        artist: song.artist,
+        path: song.data,
+        durationMs: song.duration,
+      );
+    }
+    throw Exception('Unsupported song type');
+  }
+
+  QueueSong _songFromItem(MediaItem item) {
+    final path = item.extras?[_kPathExtra];
+    return QueueSong(
+      id: item.id,
+      title: item.title,
+      artist: item.artist ?? '',
+      album: item.album ?? '',
+      path: path is String && path.isNotEmpty ? path : null,
+      durationMs: item.duration?.inMilliseconds,
+      artUri: item.artUri?.toString(),
+    );
+  }
+
+  MediaItem _mediaItemOf(QueueEntry entry) {
+    final song = entry.song;
+    final songId = int.tryParse(song.id);
+    final artUri = song.artUri;
+    final durationMs = song.durationMs;
+    return MediaItem(
+      id: song.id,
+      title: song.title,
+      artist: song.artist,
+      album: song.album,
+      duration: durationMs == null ? null : Duration(milliseconds: durationMs),
+      artUri: artUri != null
+          ? Uri.tryParse(artUri)
+          : (songId != null ? _artCache[songId] : null),
+      extras: {
+        if (song.path != null) _kPathExtra: song.path,
+        _kUidExtra: entry.uid,
+      },
+    );
+  }
+
+  AudioSource _sourceOf(QueueEntry entry) =>
+      AudioSource.uri(Uri.file(entry.song.path!), tag: _mediaItemOf(entry));
+
+  /// The play order without entries the player can't load (a Discover stream
+  /// is only kept if it is already loaded).
+  List<QueueEntry> _playableOrder([Set<int> alsoLoaded = const {}]) {
+    final order = _model.playOrder;
+    if (order.every((e) => e.song.path != null)) return order;
+    final keep = {..._loaded, ...alsoLoaded};
+    return [
+      for (final e in order)
+        if (e.song.path != null || keep.contains(e.uid)) e,
+    ];
+  }
+
+  /// Builds the player's playlist from the model, starting at the model's
+  /// current song. [currentSource] is the source of a Discover stream.
+  Future<void> _loadFromModel({
+    Duration position = Duration.zero,
+    AudioSource? currentSource,
+  }) async {
+    final current = _model.current;
+    if (current == null) return;
+    final kept = <QueueEntry>[];
+    final sources = <AudioSource>[];
+    for (final entry in _playableOrder({current.uid})) {
+      final AudioSource? source = entry.song.path != null
+          ? _sourceOf(entry)
+          : (entry.uid == current.uid ? currentSource : null);
+      if (source == null) continue;
+      kept.add(entry);
+      sources.add(source);
+    }
+    final initial = kept.indexWhere((e) => e.uid == current.uid);
+    if (initial < 0) return;
+    _loaded = [for (final e in kept) e.uid];
+    _sourcesLoaded = false;
+    await _player.setAudioSources(
+      sources,
+      initialIndex: initial,
+      initialPosition: position,
+    );
+    _sourcesLoaded = true;
+    _initEqualizer();
+    _emitSnapshot();
+    _publishQueue();
+  }
+
+  /// Publishes the play order to the system media session, shortly after the
+  /// last change so a burst of edits publishes once.
+  void _schedulePublishQueue() {
+    _publishTimer?.cancel();
+    _publishTimer = Timer(const Duration(milliseconds: 300), _publishQueue);
+  }
+
+  void _publishQueue() {
+    _publishTimer?.cancel();
+    if (!_queueMode || !_sourcesLoaded) return;
+    queue.add([for (final e in _playableOrder()) _mediaItemOf(e)]);
+  }
+
+  /// Rebuilds [_loaded] from the player's own sources (after an edit failed
+  /// half way).
+  void _resyncMirror() {
+    _loaded = [
+      for (final source in _player.sequence)
+        switch (source.tag) {
+          MediaItem(:final extras) when extras?[_kUidExtra] is int =>
+            extras![_kUidExtra] as int,
+          _ => -1,
+        },
+    ];
+  }
+
+  /// Changes the player's playlist to match the model, around the song now
+  /// playing: that song is never touched. Only the entries that differ are
+  /// removed or inserted, so adding a song to a long queue is cheap.
+  Future<void> _applyDiff() async {
+    if (!_sourcesLoaded) return;
+    final index = _player.currentIndex;
+    if (index == null || index >= _loaded.length) return;
+    final wanted = _playableOrder();
+    final pivot = _loaded[index];
+    final at = wanted.indexWhere((e) => e.uid == pivot);
+    if (at < 0) return;
+    var changed = false;
+    try {
+      // After the playing song first, so the indices before it stay valid.
+      changed |= await _replaceRange(
+        index + 1,
+        _loaded.sublist(index + 1),
+        wanted.sublist(at + 1),
+      );
+      changed |= await _replaceRange(
+        0,
+        _loaded.sublist(0, index),
+        wanted.sublist(0, at),
+      );
+    } catch (e) {
+      debugPrint('❌ Queue edit failed: $e');
+      _resyncMirror();
+    }
+    if (changed) _schedulePublishQueue();
+  }
+
+  /// Makes the player's sources from [offset] on, currently [oldUids], match
+  /// [wanted] by removing and inserting only the part in the middle that
+  /// differs. Returns whether anything changed.
+  Future<bool> _replaceRange(
+    int offset,
+    List<int> oldUids,
+    List<QueueEntry> wanted,
+  ) async {
+    var prefix = 0;
+    while (prefix < oldUids.length &&
+        prefix < wanted.length &&
+        oldUids[prefix] == wanted[prefix].uid) {
+      prefix++;
+    }
+    var suffix = 0;
+    while (suffix < oldUids.length - prefix &&
+        suffix < wanted.length - prefix &&
+        oldUids[oldUids.length - 1 - suffix] ==
+            wanted[wanted.length - 1 - suffix].uid) {
+      suffix++;
+    }
+    final removeCount = oldUids.length - prefix - suffix;
+    final add = wanted.sublist(prefix, wanted.length - suffix);
+    if (removeCount == 0 && add.isEmpty) return false;
+    final start = offset + prefix;
+    if (removeCount > 0) {
+      await _player.removeAudioSourceRange(start, start + removeCount);
+      _loaded.removeRange(start, start + removeCount);
+    }
+    if (add.isNotEmpty) {
+      await _player.insertAudioSources(start, [for (final e in add) _sourceOf(e)]);
+      _loaded.insertAll(start, [for (final e in add) e.uid]);
+    }
+    return true;
+  }
+
+  /// Follows the player: tells the model which song it is on (so a queued
+  /// song that was playing leaves the queue) and brings the playlist back in
+  /// line with the model.
+  Future<void> _syncTask() async {
+    if (!_queueMode || !_sourcesLoaded) return;
+    final index = _player.currentIndex;
+    if (index != null &&
+        index < _loaded.length &&
+        _model.onPlayed(_loaded[index])) {
+      _emitSnapshot();
+      _persistManual();
+    }
+    await _applyDiff();
+  }
+
+  /// After the model was edited: show it, save it and update the playlist.
+  Future<void> _commit() {
+    _emitSnapshot();
+    _persistManual();
+    return _run(_syncTask);
+  }
+
+  void _persistManual() {
+    if (!_queueMode) return;
+    final data = PlayQueue.encodeSongs(_model.manualSongs);
+    SharedPreferences.getInstance().then((p) => p.setString(_kManualQueue, data));
+  }
+
+  Future<void> _startPlayback() async {
+    _playIntent = true;
+    await _reclaimFocusIfLost();
+    unawaited(
+      _player.play().catchError((Object e) {
+        debugPrint('❌ Playback stopped: $e');
+      }),
+    );
+  }
+
+  /// Starts [songs] as the new context at [start]. The songs queued by hand
+  /// are kept and play after that song.
+  Future<void> _playContext(
+    List<dynamic> songs,
+    int start, {
+    String? label,
+    bool? shuffle,
+  }) async {
+    try {
+      await _enqueue(() async {
+        _model.startContext(
+          [for (final s in songs) _songOf(s)],
+          start,
+          shuffle: shuffle,
+          label: label,
+        );
+        _loadedSongs = songs;
+        await _loadFromModel();
+      });
+      _shuffleCtl.add(_model.shuffle);
+      _broadcastState();
+      await _startPlayback();
+    } catch (e) {
+      debugPrint('❌ Error playing: $e');
+    }
+  }
+
+  /// [playSongAt] with the Spotify-style queue on.
+  Future<void> _playPendingAt(int index) async {
+    final songs = _pendingSongs;
+    if (index < 0 || index >= songs.length) return;
+    // Tapping another song of the list already playing only moves within the
+    // playlist, as it did before the queue existed.
+    if (_sourcesLoaded &&
+        identical(songs, _loadedSongs) &&
+        !_model.contextEdited &&
+        _model.contextLength == songs.length) {
+      final entry = _model.originalAt(index);
+      try {
+        final moved = await _enqueue(() async {
+          final i = entry == null ? -1 : _loaded.indexOf(entry.uid);
+          if (i < 0) return false;
+          await _player.seek(Duration.zero, index: i);
+          return true;
+        });
+        if (moved) {
+          await _startPlayback();
+          return;
+        }
+      } catch (e) {
+        debugPrint('❌ Error playing song at $index: $e');
+      }
+    }
+    await _playContext(songs, index, label: _pendingLabel);
+  }
+
+  Future<void> _setQueueShuffle(bool on) => _run(() async {
+    _model.setShuffle(on);
+    _shuffleCtl.add(on);
+    _emitSnapshot();
+    await _applyDiff();
+    _broadcastState();
+  });
+
+  /// Adds songs to the manual queue: at the front ([next]) or the back. If
+  /// nothing is loaded they start playing instead. [label] names where they
+  /// come from, for that case.
+  Future<QueueAddResult> queueSongs(
+    List<dynamic> songs, {
+    required bool next,
+    String? label,
+  }) async {
+    if (!_queueMode || songs.isEmpty) return QueueAddResult.ignored;
+    if (!_sourcesLoaded) {
+      await _playContext(songs, 0, label: label);
+      return QueueAddResult.startedPlaying;
+    }
+    _model.enqueue([for (final s in songs) _songOf(s)], next: next);
+    await _commit();
+    return QueueAddResult.queued;
+  }
+
+  Future<QueueAddResult> queueSong(dynamic song, {required bool next}) =>
+      queueSongs([song], next: next);
+
+  /// Removes upcoming songs (queued by hand or from the context) by entry id.
+  Future<void> removeFromQueue(Set<int> uids) async {
+    if (_model.remove(uids)) await _commit();
+  }
+
+  /// Removes every song queued by hand. The context keeps playing.
+  Future<void> clearManualQueue() {
+    _model.clearManual();
+    return _commit();
+  }
+
+  Future<void> moveManualEntry(int from, int to) {
+    _model.moveManual(from, to);
+    return _commit();
+  }
+
+  Future<void> moveUpcomingEntry(int from, int to) {
+    _model.moveUpcoming(from, to);
+    return _commit();
+  }
+
+  /// Puts the chosen songs at the very top of the manual queue.
+  Future<void> moveToQueueTop(Set<int> uids) async {
+    if (_model.moveToTop(uids)) await _commit();
+  }
+
+  /// Plays the queue entry [uid] now.
+  Future<void> playQueueEntry(int uid) async {
+    try {
+      final moved = await _enqueue(() async {
+        final i = _loaded.indexOf(uid);
+        if (i < 0) return false;
+        await _player.seek(Duration.zero, index: i);
+        return true;
+      });
+      if (moved) await _startPlayback();
+    } catch (e) {
+      debugPrint('❌ Error playing queue entry: $e');
+    }
+  }
+
+  /// Loads the saved manual queue (songs whose file is gone are dropped).
+  /// Call before [restoreLastSong].
+  Future<void> restoreManualQueue() async {
+    if (!_queueMode) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_kManualQueue);
+      final all = PlayQueue.decodeSongs(raw);
+      final songs = PlayQueue.decodeSongs(
+        raw,
+        keep: (s) => s.path != null && File(s.path!).existsSync(),
+      );
+      _model.restoreManual(songs);
+      _emitSnapshot();
+      if (songs.length != all.length) _persistManual();
+    } catch (e) {
+      debugPrint('❌ Error restoring the queue: $e');
+    }
+  }
+
+  /// The setting was switched on: build the model from what is loaded.
+  Future<void> _enterQueueMode() async {
+    _model = PlayQueue();
+    _loaded = [];
+    _sourcesLoaded = false;
+    _loadedSongs = null;
+    final wasShuffled = _player.shuffleModeEnabled;
+    final sequence = _player.sequence;
+    final index = _player.currentIndex;
+    final tags = [for (final source in sequence) source.tag];
+    if (index != null &&
+        sequence.isNotEmpty &&
+        tags.every((tag) => tag is MediaItem)) {
+      final order =
+          wasShuffled && _player.shuffleIndices.length == sequence.length
+          ? _player.shuffleIndices
+          : [for (var i = 0; i < sequence.length; i++) i];
+      _model.adopt(
+        [for (final tag in tags) _songFromItem(tag as MediaItem)],
+        order,
+        index,
+        shuffle: wasShuffled,
+      );
+      _loaded = [for (final e in _model.contextOriginal) e.uid];
+      _sourcesLoaded = true;
+    } else if (wasShuffled) {
+      _model.setShuffle(true);
+    }
+    // From now on the model shuffles; the playlist is rewritten in its order.
+    if (wasShuffled) await _player.setShuffleModeEnabled(false);
+    _shuffleCtl.add(wasShuffled);
+    _emitSnapshot();
+    await _applyDiff();
+    _broadcastState();
+    _publishQueue();
+  }
+
+  /// The setting was switched off: drop the manual queue without touching the
+  /// song playing, and hand the playlist back to just_audio.
+  Future<void> _leaveQueueMode() async {
+    _model.clearManual();
+    if (_sourcesLoaded) await _applyDiff();
+    final shuffled = _model.shuffle;
+    // Publish what is really loaded, without the queued songs.
+    if (_sourcesLoaded) {
+      queue.add([for (final e in _playableOrder()) _mediaItemOf(e)]);
+    }
+    _model = PlayQueue();
+    _loaded = [];
+    _sourcesLoaded = false;
+    _loadedSongs = null;
+    _pendingSongs = const [];
+    _publishTimer?.cancel();
+    _songs = [];
+    _sourceMatchesQueue = false;
+    SharedPreferences.getInstance().then((p) => p.remove(_kManualQueue));
+    _emitSnapshot();
+    if (shuffled) {
+      await _player.shuffle();
+      await _player.setShuffleModeEnabled(true);
+    } else {
+      _shuffleCtl.add(false);
+    }
+    _broadcastState();
   }
 
   AudioProcessingState _mapState(ProcessingState state) {
