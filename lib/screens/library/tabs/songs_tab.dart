@@ -497,7 +497,7 @@ class _SongsTabState extends ConsumerState<SongsTab>
                       next: false,
                       label: _contextLabel,
                     ),
-                    // Only the Music tab: swipe a song left to queue it.
+                    // Only the Music tab: swipe a song right to queue it.
                     swipeToQueue: widget.musicFolderOnly,
                   );
                 },
@@ -605,7 +605,7 @@ class _SongTile extends ConsumerWidget {
   final VoidCallback onPlayNext;
   final VoidCallback onAddToQueue;
 
-  /// Swipe the row left to add the song to the queue (Music tab only).
+  /// Swipe the row right to add the song to the queue (Music tab only).
   final bool swipeToQueue;
 
   @override
@@ -802,16 +802,15 @@ class _SongTile extends ConsumerWidget {
     final swipeable = swipeToQueue && queueOn
         ? Dismissible(
             key: ValueKey('queue-swipe-${song.id}'),
-            direction: DismissDirection.endToStart,
+            direction: DismissDirection.startToEnd,
             // Queue past a third of the row's width; the row stays.
-            dismissThresholds: const {DismissDirection.endToStart: 0.33},
+            dismissThresholds: const {DismissDirection.startToEnd: 0.33},
             confirmDismiss: (_) async {
               HapticFeedback.lightImpact();
               onAddToQueue();
               return false;
             },
-            background: const SizedBox.shrink(),
-            secondaryBackground: const _QueueSwipeBackground(),
+            background: const _QueueSwipeBackground(),
             child: row,
           )
         : row;
@@ -832,7 +831,7 @@ class _SongTile extends ConsumerWidget {
   }
 }
 
-/// Shown behind a Music tab row while it is swiped left to queue it.
+/// Shown behind a Music tab row while it is swiped right to queue it.
 class _QueueSwipeBackground extends StatelessWidget {
   const _QueueSwipeBackground();
 
@@ -841,17 +840,17 @@ class _QueueSwipeBackground extends StatelessWidget {
     final color = Theme.of(context).colorScheme.primary;
     return Container(
       color: color.withValues(alpha: 0.18),
-      alignment: Alignment.centerRight,
-      padding: const EdgeInsets.only(right: 24),
+      alignment: Alignment.centerLeft,
+      padding: const EdgeInsets.only(left: 24),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
+          Icon(Icons.queue_music, color: color),
+          const SizedBox(width: 8),
           Text(
             'Add to queue',
             style: TextStyle(color: color, fontWeight: FontWeight.w600),
           ),
-          const SizedBox(width: 8),
-          Icon(Icons.queue_music, color: color),
         ],
       ),
     );
