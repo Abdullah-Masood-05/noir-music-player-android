@@ -95,13 +95,13 @@ void main() {
       expect(q.onPlayed(9999), isFalse);
     });
 
-    test('jumping to a queued song drops the queued songs above it', () {
+    test('jumping to a queued song keeps the queued songs above it', () {
       final q = started();
       q.enqueue([song('x'), song('y'), song('z')], next: false);
       expect(q.onPlayed(uidOf(q, 'y')), isTrue);
       expect(q.current?.song.id, 'y');
-      expect(ids(q.manual), ['z']);
-      expect(ids(q.playOrder), ['a', 'y', 'z', 'b', 'c', 'd']);
+      expect(ids(q.manual), ['x', 'z']);
+      expect(ids(q.playOrder), ['a', 'y', 'x', 'z', 'b', 'c', 'd']);
     });
 
     test('jumping to a context song keeps the queue to play next', () {
@@ -121,17 +121,14 @@ void main() {
       expect(ids(q.playOrder), ['a', 'b', 'c', 'd']);
     });
 
-    test('repeat all wraps past the end to the start of the play order', () {
+    test('a queued song played once is gone when the loop comes round', () {
       final q = started(start: 3);
       q.enqueue([song('x')], next: false);
-      expect(q.nextAfterCurrent(repeatAll: true)?.song.id, 'x');
+      expect(ids(q.playOrder), ['a', 'b', 'c', 'd', 'x']);
       q.onPlayed(uidOf(q, 'x'));
-      expect(q.nextAfterCurrent(repeatAll: false), isNull);
-      expect(q.nextAfterCurrent(repeatAll: true)?.song.id, 'a');
+      // Repeat all wraps to the first entry of the play order.
       q.onPlayed(uidOf(q, 'a'));
-      // The queued song played once and is gone from the loop.
       expect(ids(q.playOrder), ['a', 'b', 'c', 'd']);
-      expect(q.nextAfterCurrent(repeatAll: true)?.song.id, 'b');
     });
   });
 
@@ -304,6 +301,67 @@ void main() {
       expect(ids(q.manual), ['x']);
       q.startContext([song('a'), song('b')], 0);
       expect(ids(q.playOrder), ['a', 'x', 'b']);
+    });
+  });
+
+  group('planEdits', () {
+    List<QueueEntry> entries(List<int> uids) => [
+      for (final u in uids) QueueEntry(u, song('s$u')),
+    ];
+
+    /// Applies [edits] to [loaded] the way the handler does.
+    List<int> apply(List<int> loaded, List<ListEdit> edits) {
+      final list = List.of(loaded);
+      for (final e in edits) {
+        list.removeRange(e.start, e.start + e.removeCount);
+        list.insertAll(e.start, [for (final x in e.insert) x.uid]);
+      }
+      return list;
+    }
+
+    test('nothing to do when the lists match', () {
+      expect(planEdits([1, 2, 3], 1, entries([1, 2, 3])), isEmpty);
+    });
+
+    test('inserts after the song playing, leaving the ends alone', () {
+      final edits = planEdits([1, 2, 3, 4], 1, entries([1, 2, 9, 3, 4]))!;
+      expect(edits, hasLength(1));
+      expect(edits.single.start, 2);
+      expect(edits.single.removeCount, 0);
+      expect([for (final e in edits.single.insert) e.uid], [9]);
+    });
+
+    test('removes after the song playing', () {
+      final edits = planEdits([1, 2, 3, 4], 0, entries([1, 2, 4]))!;
+      expect(edits.single.start, 2);
+      expect(edits.single.removeCount, 1);
+      expect(edits.single.insert, isEmpty);
+    });
+
+    test('the song playing is never removed or inserted', () {
+      // Shuffling: everything around song 3 changes.
+      final loaded = [1, 2, 3, 4, 5];
+      final wanted = [3, 5, 1, 4, 2];
+      final edits = planEdits(loaded, 2, entries(wanted))!;
+      for (final e in edits) {
+        expect(e.start <= 2 && 2 < e.start + e.removeCount, isFalse);
+        expect(e.insert.any((x) => x.uid == 3), isFalse);
+      }
+      expect(apply(loaded, edits), wanted);
+      // After-part first, then the part before.
+      expect(edits.first.beforePivot, isFalse);
+      expect(edits.last.beforePivot, isTrue);
+    });
+
+    test('the result always matches the wanted order', () {
+      final loaded = [1, 2, 3, 4, 5, 6];
+      final wanted = [7, 2, 3, 8, 9, 6, 4];
+      expect(apply(loaded, planEdits(loaded, 2, entries(wanted))!), wanted);
+    });
+
+    test('gives nothing for a song that is not wanted', () {
+      expect(planEdits([1, 2], 0, entries([2, 3])), isNull);
+      expect(planEdits([1, 2], 5, entries([1, 2])), isNull);
     });
   });
 }

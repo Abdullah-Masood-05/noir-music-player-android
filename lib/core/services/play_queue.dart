@@ -375,8 +375,9 @@ class PlayQueue {
   // ── Following playback ───────────────────────────────────────────────────
 
   /// The player moved to the entry [uid]. A manual song that was playing is
-  /// dropped, as are manual songs skipped over by jumping past them, and the
-  /// cursor follows a context song. Returns true if anything changed.
+  /// dropped, and the cursor follows a context song. Jumping to a queued song
+  /// keeps the queued songs before it: they stay in the queue and play after
+  /// it, as after a jump to a context song. Returns true if anything changed.
   bool onPlayed(int uid) {
     if (_playingManual?.uid == uid) return false;
     if (_playingManual == null && _cursor >= 0 && _order[_cursor].uid == uid) {
@@ -385,7 +386,7 @@ class PlayQueue {
     final k = _manual.indexWhere((e) => e.uid == uid);
     if (k >= 0) {
       _playingManual = _manual[k];
-      _manual = _manual.sublist(k + 1);
+      _manual = [..._manual.take(k), ..._manual.skip(k + 1)];
       return true;
     }
     final p = _order.indexWhere((e) => e.uid == uid);
@@ -395,17 +396,6 @@ class PlayQueue {
       return true;
     }
     return false;
-  }
-
-  /// The entry that plays after the current one, or null at the end. With
-  /// [repeatAll] the end wraps to the start of the play order.
-  QueueEntry? nextAfterCurrent({required bool repeatAll}) {
-    final order = playOrder;
-    final now = current;
-    if (now == null) return null;
-    final i = order.indexWhere((e) => e.uid == now.uid);
-    if (i + 1 < order.length) return order[i + 1];
-    return repeatAll && order.length > 1 ? order.first : null;
   }
 
   // ── Saving ───────────────────────────────────────────────────────────────
@@ -432,4 +422,74 @@ class PlayQueue {
       return const [];
     }
   }
+}
+
+/// One change to the player's playlist: remove [removeCount] sources at
+/// [start], then insert [insert] there.
+class ListEdit {
+  const ListEdit({
+    required this.start,
+    required this.removeCount,
+    this.insert = const [],
+    this.beforePivot = false,
+  });
+
+  final int start;
+  final int removeCount;
+  final List<QueueEntry> insert;
+
+  /// True for an edit in front of the song playing (it moves that song's
+  /// index by [insert] minus [removeCount]).
+  final bool beforePivot;
+}
+
+/// The edits that turn the loaded playlist ([loaded]: entry ids in playlist
+/// order) into [wanted], around the song playing at [pivotIndex]. That song
+/// is never removed or inserted: the part after it is edited first (so the
+/// part before it keeps its indices), then the part before it. Only the
+/// middle that differs is touched: entries unchanged at the start and the end
+/// of each part are left alone. Returns null if [wanted] has no such song.
+List<ListEdit>? planEdits(
+  List<int> loaded,
+  int pivotIndex,
+  List<QueueEntry> wanted,
+) {
+  if (pivotIndex < 0 || pivotIndex >= loaded.length) return null;
+  final at = wanted.indexWhere((e) => e.uid == loaded[pivotIndex]);
+  if (at < 0) return null;
+  final edits = <ListEdit>[];
+  void plan(int offset, List<int> old, List<QueueEntry> next, bool before) {
+    var prefix = 0;
+    while (prefix < old.length &&
+        prefix < next.length &&
+        old[prefix] == next[prefix].uid) {
+      prefix++;
+    }
+    var suffix = 0;
+    while (suffix < old.length - prefix &&
+        suffix < next.length - prefix &&
+        old[old.length - 1 - suffix] == next[next.length - 1 - suffix].uid) {
+      suffix++;
+    }
+    final removeCount = old.length - prefix - suffix;
+    final insert = next.sublist(prefix, next.length - suffix);
+    if (removeCount == 0 && insert.isEmpty) return;
+    edits.add(
+      ListEdit(
+        start: offset + prefix,
+        removeCount: removeCount,
+        insert: insert,
+        beforePivot: before,
+      ),
+    );
+  }
+
+  plan(
+    pivotIndex + 1,
+    loaded.sublist(pivotIndex + 1),
+    wanted.sublist(at + 1),
+    false,
+  );
+  plan(0, loaded.sublist(0, pivotIndex), wanted.sublist(0, at), true);
+  return edits;
 }

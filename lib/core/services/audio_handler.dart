@@ -648,9 +648,9 @@ class AudioPlayerHandler extends BaseAudioHandler {
     }
   }
 
-  Future<void> playNext() => _player.seekToNext();
+  Future<void> playNext() => skipToNext();
 
-  Future<void> playPrevious() => _player.seekToPrevious();
+  Future<void> playPrevious() => skipToPrevious();
 
   // ---------------------------------------------------------------------------
   // Repeat / shuffle
@@ -710,14 +710,22 @@ class AudioPlayerHandler extends BaseAudioHandler {
   // ---------------------------------------------------------------------------
 
   @override
-  Future<void> skipToNext() => _player.seekToNext();
+  Future<void> skipToNext() async {
+    // Nothing loaded but songs are queued (a restored queue): start them.
+    if (_queueMode && !_sourcesLoaded && await _startFromQueue()) return;
+    await _player.seekToNext();
+  }
 
   @override
-  Future<void> skipToPrevious() => _player.seekToPrevious();
+  Future<void> skipToPrevious() async {
+    if (_queueMode && !_sourcesLoaded && await _startFromQueue()) return;
+    await _player.seekToPrevious();
+  }
 
   @override
   Future<void> skipToQueueItem(int index) async {
     if (_queueMode) {
+      if (!_sourcesLoaded && await _startFromQueue()) return;
       // The published queue is the real play order, so this is a player index.
       await _run(() => _player.seek(Duration.zero, index: index));
       return _startPlayback();
@@ -1136,71 +1144,49 @@ class AudioPlayerHandler extends BaseAudioHandler {
 
   /// Changes the player's playlist to match the model, around the song now
   /// playing: that song is never touched. Only the entries that differ are
-  /// removed or inserted, so adding a song to a long queue is cheap.
+  /// removed or inserted (see [planEdits]), so adding a song to a long queue
+  /// is cheap. If the player moves to another song while an edit runs, the
+  /// rest is dropped and the sync starts again from the new state.
   Future<void> _applyDiff() async {
     if (!_sourcesLoaded) return;
     final index = _player.currentIndex;
     if (index == null || index >= _loaded.length) return;
-    final wanted = _playableOrder();
-    final pivot = _loaded[index];
-    final at = wanted.indexWhere((e) => e.uid == pivot);
-    if (at < 0) return;
+    final edits = planEdits(_loaded, index, _playableOrder());
+    if (edits == null || edits.isEmpty) return;
+    var pivot = index;
     var changed = false;
     try {
-      // After the playing song first, so the indices before it stay valid.
-      changed |= await _replaceRange(
-        index + 1,
-        _loaded.sublist(index + 1),
-        wanted.sublist(at + 1),
-      );
-      changed |= await _replaceRange(
-        0,
-        _loaded.sublist(0, index),
-        wanted.sublist(0, at),
-      );
+      for (final edit in edits) {
+        final now = _player.currentIndex ?? -1;
+        if (now != pivot ||
+            (now >= edit.start && now < edit.start + edit.removeCount)) {
+          _run(_syncTask);
+          break;
+        }
+        final end = edit.start + edit.removeCount;
+        if (edit.removeCount > 0) {
+          await _player.removeAudioSourceRange(edit.start, end);
+          _loaded.removeRange(edit.start, end);
+        }
+        if (edit.insert.isNotEmpty) {
+          await _player.insertAudioSources(edit.start, [
+            for (final e in edit.insert) _sourceOf(e),
+          ]);
+          _loaded.insertAll(edit.start, [for (final e in edit.insert) e.uid]);
+        }
+        changed = true;
+        if (edit.beforePivot) {
+          pivot += edit.insert.length - edit.removeCount;
+        } else if (_player.currentIndex != pivot) {
+          _run(_syncTask);
+          break;
+        }
+      }
     } catch (e) {
       debugPrint('❌ Queue edit failed: $e');
       _resyncMirror();
     }
     if (changed) _schedulePublishQueue();
-  }
-
-  /// Makes the player's sources from [offset] on, currently [oldUids], match
-  /// [wanted] by removing and inserting only the part in the middle that
-  /// differs. Returns whether anything changed.
-  Future<bool> _replaceRange(
-    int offset,
-    List<int> oldUids,
-    List<QueueEntry> wanted,
-  ) async {
-    var prefix = 0;
-    while (prefix < oldUids.length &&
-        prefix < wanted.length &&
-        oldUids[prefix] == wanted[prefix].uid) {
-      prefix++;
-    }
-    var suffix = 0;
-    while (suffix < oldUids.length - prefix &&
-        suffix < wanted.length - prefix &&
-        oldUids[oldUids.length - 1 - suffix] ==
-            wanted[wanted.length - 1 - suffix].uid) {
-      suffix++;
-    }
-    final removeCount = oldUids.length - prefix - suffix;
-    final add = wanted.sublist(prefix, wanted.length - suffix);
-    if (removeCount == 0 && add.isEmpty) return false;
-    final start = offset + prefix;
-    if (removeCount > 0) {
-      await _player.removeAudioSourceRange(start, start + removeCount);
-      _loaded.removeRange(start, start + removeCount);
-    }
-    if (add.isNotEmpty) {
-      await _player.insertAudioSources(start, [
-        for (final e in add) _sourceOf(e),
-      ]);
-      _loaded.insertAll(start, [for (final e in add) e.uid]);
-    }
-    return true;
   }
 
   /// Follows the player: tells the model which song it is on (so a queued
@@ -1354,19 +1340,44 @@ class AudioPlayerHandler extends BaseAudioHandler {
     if (_model.moveToTop(uids)) await _commit();
   }
 
-  /// Plays the queue entry [uid] now.
+  /// Plays the queue entry [uid] now. If nothing is loaded in the player (a
+  /// restored queue, or after a Discover song failed), the entry becomes the
+  /// song playing and the player is loaded from the queue.
   Future<void> playQueueEntry(int uid) async {
     try {
       final moved = await _enqueue(() async {
-        final i = _loaded.indexOf(uid);
-        if (i < 0) return false;
-        await _player.seek(Duration.zero, index: i);
-        return true;
+        final i = _sourcesLoaded ? _loaded.indexOf(uid) : -1;
+        if (i >= 0) {
+          await _player.seek(Duration.zero, index: i);
+          return true;
+        }
+        return _loadEntryFromModel(uid);
       });
       if (moved) await _startPlayback();
     } catch (e) {
       debugPrint('❌ Error playing queue entry: $e');
     }
+  }
+
+  /// Makes [uid] the song playing in the model and builds the player's
+  /// playlist from it. Returns false if that entry is not in the queue.
+  Future<bool> _loadEntryFromModel(int uid) async {
+    _model.onPlayed(uid);
+    if (_model.current?.uid != uid) return false;
+    _loadedSongs = null;
+    _emitSnapshot();
+    _persistManual();
+    await _loadFromModel();
+    return _sourcesLoaded;
+  }
+
+  /// With nothing loaded, starts the first song of the queue. Returns false
+  /// if the queue is empty.
+  Future<bool> _startFromQueue() async {
+    final first = _model.current ?? _model.manual.firstOrNull;
+    if (first == null) return false;
+    await playQueueEntry(first.uid);
+    return true;
   }
 
   /// Loads the saved manual queue (songs whose file is gone are dropped).
