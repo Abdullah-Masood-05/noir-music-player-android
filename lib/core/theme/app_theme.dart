@@ -111,6 +111,32 @@ class AppTheme {
         thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
       ),
 
+      switchTheme: SwitchThemeData(
+        thumbColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.selected)
+              ? Colors.white
+              : onSurface.withValues(alpha: 0.6),
+        ),
+        trackColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.selected)
+              ? deepRed
+              : onSurface.withValues(alpha: 0.12),
+        ),
+        trackOutlineColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.selected)
+              ? Colors.transparent
+              : onSurface.withValues(alpha: 0.25),
+        ),
+      ),
+
+      radioTheme: RadioThemeData(
+        fillColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.selected)
+              ? deepRed
+              : onSurface.withValues(alpha: 0.6),
+        ),
+      ),
+
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: navBackground,
         indicatorColor: deepRed.withValues(alpha: 0.20),

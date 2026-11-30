@@ -19,11 +19,30 @@ class SettingsScreen extends ConsumerWidget {
     final settings = ref.watch(settingsProvider);
     final notifier = ref.read(settingsProvider.notifier);
 
+    final theme = Theme.of(context);
+
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
+        toolbarHeight: 68,
+        leadingWidth: 72,
+        leading: Navigator.of(context).canPop()
+            ? Center(
+                child: BackButton(
+                  style: IconButton.styleFrom(
+                    backgroundColor: theme.colorScheme.onSurface.withValues(
+                      alpha: 0.08,
+                    ),
+                    fixedSize: const Size(44, 44),
+                  ),
+                ),
+              )
+            : null,
         title: const Text('Settings'),
+        titleTextStyle: theme.appBarTheme.titleTextStyle?.copyWith(
+          fontSize: 24,
+        ),
       ),
       body: Container(
         decoration: AppTheme.topFade(context),
@@ -31,68 +50,77 @@ class SettingsScreen extends ConsumerWidget {
           builder: (context) {
             return ListView(
               padding: EdgeInsets.only(
-                top: MediaQuery.paddingOf(context).top + kToolbarHeight,
+                top: MediaQuery.paddingOf(context).top + 68,
+                bottom: MediaQuery.paddingOf(context).bottom + 32,
               ),
               children: [
-                _SectionHeader('Appearance'),
                 RadioGroup<ThemeMode>(
                   groupValue: settings.themeMode,
                   onChanged: (mode) {
                     if (mode != null) notifier.setThemeMode(mode);
                   },
-                  child: const Column(
+                  child: const _SettingsGroup(
+                    title: 'Appearance',
+                    dividerIndent: 72,
                     children: [
                       RadioListTile<ThemeMode>(
                         title: Text('System default'),
                         subtitle: Text('Follow the system theme'),
                         value: ThemeMode.system,
-                        secondary: Icon(Icons.brightness_auto),
+                        secondary: Icon(Icons.settings_rounded),
                       ),
                       RadioListTile<ThemeMode>(
                         title: Text('Light'),
                         value: ThemeMode.light,
-                        secondary: Icon(Icons.light_mode),
+                        secondary: Icon(Icons.light_mode_outlined),
                       ),
                       RadioListTile<ThemeMode>(
                         title: Text('Dark'),
                         value: ThemeMode.dark,
-                        secondary: Icon(Icons.dark_mode),
+                        secondary: Icon(Icons.dark_mode_rounded),
                       ),
                     ],
                   ),
                 ),
-                const Divider(height: 1),
 
-                _SectionHeader('Library'),
-                ListTile(
-                  leading: const Icon(Icons.folder_outlined),
-                  title: const Text('Music & download folder'),
-                  subtitle: Text(
-                    '${settings.musicFolderLabel} • new downloads are saved here',
-                  ),
-                  onTap: () => _pickMusicFolder(context, ref),
+                _SettingsGroup(
+                  title: 'Library',
+                  children: [
+                    ListTile(
+                      leading: const Icon(Icons.folder_outlined),
+                      title: const Text('Music & download folder'),
+                      subtitle: Text(
+                        '${settings.musicFolderLabel} • new downloads are saved here',
+                      ),
+                      trailing: const _Chevron(),
+                      onTap: () => _pickMusicFolder(context, ref),
+                    ),
+                  ],
                 ),
-                const Divider(height: 1),
 
-                _SectionHeader('Playback'),
+                _SettingsGroup(
+                  title: 'Playback',
+                  children: [
                 ListTile(
-                  leading: const Icon(Icons.speed),
+                  leading: const Icon(Icons.speed_rounded),
                   title: const Text('Playback speed'),
                   subtitle: Text(formatSpeed(settings.playbackSpeed)),
+                  trailing: const _Chevron(),
                   onTap: () => showPlaybackSpeedSheet(context),
                 ),
                 ListTile(
-                  leading: const Icon(Icons.timelapse),
+                  leading: const Icon(Icons.av_timer_rounded),
                   title: const Text('Seek interval'),
                   subtitle: Text(
                     '${AppSettings.seekIntervalLabel(settings.seekIntervalSeconds)}'
                     ' • player buttons, notification / lock screen and '
                     'headset seek',
                   ),
+                  trailing: const _Chevron(),
                   onTap: () => _pickSeekInterval(context, settings, notifier),
                 ),
                 SwitchListTile(
-                  secondary: const Icon(Icons.call),
+                  secondary: const Icon(Icons.call_outlined),
                   title: const Text('Resume playback after a call'),
                   subtitle: const Text('Stay paused otherwise'),
                   value: settings.resumeAfterCall,
@@ -124,26 +152,31 @@ class SettingsScreen extends ConsumerWidget {
                   value: settings.stopOnAppSwipe,
                   onChanged: notifier.setStopOnAppSwipe,
                 ),
-                const Divider(height: 1),
+                  ],
+                ),
 
-                _SectionHeader('Notification'),
+                _SettingsGroup(
+                  title: 'Notification',
+                  children: [
                 SwitchListTile(
-                  secondary: const Icon(Icons.forward_10),
+                  secondary: const Icon(Icons.forward_10_rounded),
                   title: const Text('Seek buttons on lock screen'),
                   subtitle: Text(
                     'Back / forward ${settings.seekIntervalSeconds} s buttons '
                     'beside play on the lock screen, the media notification '
-                    'and the quick-settings player (uses your seek interval). '
-                    'Some phones show them only when the player is expanded. '
+                    'and the quick-settings player. Some phones show them '
+                    'only when the player is expanded. '
                     'On iPhone they replace previous / next.',
                   ),
-                  isThreeLine: true,
                   value: settings.seekButtonsInNotification,
                   onChanged: notifier.setSeekButtonsInNotification,
                 ),
-                const Divider(height: 1),
+                  ],
+                ),
 
-                _SectionHeader('Timer'),
+                _SettingsGroup(
+                  title: 'Timer',
+                  children: [
                 Consumer(
                   builder: (context, ref, _) {
                     final remaining = ref.watch(sleepTimerProvider);
@@ -155,13 +188,17 @@ class SettingsScreen extends ConsumerWidget {
                             ? 'Stops in ${formatTimerDuration(remaining)}'
                             : 'Disabled',
                       ),
+                      trailing: const _Chevron(),
                       onTap: () => showSleepTimerSheet(context),
                     );
                   },
                 ),
-                const Divider(height: 1),
+                  ],
+                ),
 
-                _SectionHeader('Discover'),
+                _SettingsGroup(
+                  title: 'Discover',
+                  children: [
                 if (YouTubeNative.available)
                   ListTile(
                     leading: const Icon(Icons.phone_android_outlined),
@@ -188,6 +225,7 @@ class SettingsScreen extends ConsumerWidget {
                   leading: const Icon(Icons.key_outlined),
                   title: const Text('Last.fm API key'),
                   subtitle: Text(_keyStatus(settings.lastFmApiKey)),
+                  trailing: const _Chevron(),
                   onTap: () => _editApiKey(
                     context,
                     title: 'Last.fm API key',
@@ -202,6 +240,7 @@ class SettingsScreen extends ConsumerWidget {
                     leading: const Icon(Icons.key_outlined),
                     title: const Text('YouTube Data API key'),
                     subtitle: Text(_keyStatus(settings.youtubeApiKey)),
+                    trailing: const _Chevron(),
                     onTap: () => _editApiKey(
                       context,
                       title: 'YouTube Data API key',
@@ -213,6 +252,7 @@ class SettingsScreen extends ConsumerWidget {
                     leading: const Icon(Icons.key_outlined),
                     title: const Text('RapidAPI key'),
                     subtitle: Text(_keyStatus(settings.rapidApiKey)),
+                    trailing: const _Chevron(),
                     onTap: () => _editApiKey(
                       context,
                       title: 'RapidAPI key',
@@ -221,6 +261,8 @@ class SettingsScreen extends ConsumerWidget {
                     ),
                   ),
                 ],
+                  ],
+                ),
               ],
             );
           },
@@ -421,27 +463,99 @@ class _SeekIntervalDialogState extends State<_SeekIntervalDialog> {
   }
 }
 
-class _SectionHeader extends StatelessWidget {
-  const _SectionHeader(this.title);
+/// A titled, rounded card of settings rows with thin dividers between them.
+class _SettingsGroup extends StatelessWidget {
+  const _SettingsGroup({
+    required this.title,
+    required this.children,
+    this.dividerIndent = 68,
+  });
+
   final String title;
+  final List<Widget> children;
+  final double dividerIndent;
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 18, 16, 8),
-      child: Text(
-        title.toUpperCase(),
-        style: TextStyle(
-          fontSize: 12,
-          fontWeight: FontWeight.w700,
-          letterSpacing: 0.8,
-          color: Theme.of(
-            context,
-          ).colorScheme.onSurface.withValues(alpha: 0.55),
-        ),
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 20, 4, 10),
+            child: Text(
+              title.toUpperCase(),
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 1.2,
+                color: scheme.onSurface.withValues(alpha: 0.55),
+              ),
+            ),
+          ),
+          Material(
+            color: dark
+                ? Colors.white.withValues(alpha: 0.045)
+                : scheme.surface,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+              side: BorderSide(
+                color: scheme.onSurface.withValues(alpha: dark ? 0.07 : 0.08),
+              ),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: ListTileTheme.merge(
+              shape: const RoundedRectangleBorder(),
+              contentPadding: const EdgeInsets.symmetric(horizontal: 18),
+              minVerticalPadding: 14,
+              horizontalTitleGap: 18,
+              iconColor: scheme.onSurface.withValues(alpha: 0.9),
+              titleTextStyle: theme.textTheme.titleMedium?.copyWith(
+                fontSize: 16.5,
+                fontWeight: FontWeight.w600,
+              ),
+              subtitleTextStyle: theme.textTheme.bodyMedium?.copyWith(
+                fontSize: 13.5,
+                height: 1.3,
+                color: scheme.onSurface.withValues(alpha: 0.6),
+              ),
+              child: Column(
+                children: [
+                  for (var i = 0; i < children.length; i++) ...[
+                    if (i > 0)
+                      Divider(
+                        height: 1,
+                        thickness: 1,
+                        indent: dividerIndent,
+                        endIndent: 18,
+                        color: scheme.onSurface.withValues(alpha: 0.07),
+                      ),
+                    children[i],
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
+}
+
+/// The ">" at the end of a row that opens a picker.
+class _Chevron extends StatelessWidget {
+  const _Chevron();
+
+  @override
+  Widget build(BuildContext context) => Icon(
+    Icons.chevron_right_rounded,
+    color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.45),
+  );
 }
 
 /// Edits one service key. The key is hidden unless the user chooses to show
