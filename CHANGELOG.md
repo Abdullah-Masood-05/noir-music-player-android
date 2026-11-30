@@ -3,6 +3,17 @@
 Release notes for Noir Player. Each `## [x.y.z] - Title` section becomes the
 notes of the matching GitHub release.
 
+## [2.5.1] - A cleaner Settings screen
+
+### 🎨 Settings, redesigned
+- **Grouped cards.** Appearance, Library, Playback, Notification, Timer and Discover each sit in their own rounded card, with thin dividers between rows.
+- **Clearer rows.** Rows that open a picker (music folder, playback speed, seek interval, sleep timer, API keys) end in a › arrow, and the theme choices show their icon on the right.
+- **A round back button** and a larger title at the top.
+- **Red switches** with a white thumb, here and everywhere else in the app.
+
+### 📦 Installing
+- **2.5.1 updates over 2.5.0 in place.** Your playlists, queue and settings stay as they are.
+
 ## [2.5.0] - Spotify-style queue
 
 ### 🎶 New: a queue like Spotify's
