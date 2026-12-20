@@ -157,6 +157,7 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
           title: track.name,
           artist: track.artist,
           artUri: art,
+          videoId: source.videoId,
           source: youtube == null
               ? null
               : (item) => YouTubeStreamSource(

@@ -23,6 +23,7 @@ class AppSettings {
     this.resumeLastSong = true,
     this.stopOnAppSwipe = false,
     this.spotifyQueue = true,
+    this.onlineLyrics = true,
     this.seekButtonsInNotification = true,
     this.playbackSpeed = 1.0,
     this.seekIntervalSeconds = defaultSeekIntervalSeconds,
@@ -50,6 +51,11 @@ class AppSettings {
   /// Spotify-style queue: "Play next" / "Add to queue" and an editable queue
   /// sheet. Off: the plain read-only "Up next" list.
   final bool spotifyQueue;
+
+  /// Look lyrics up on LRCLIB and YouTube Music when a song has none of its
+  /// own (a .lrc file next to it or lyrics in its tags). Sends the song's
+  /// title, artist, album and duration. Off: only local lyrics are used.
+  final bool onlineLyrics;
 
   /// Show back / forward seek buttons (e.g. ⟲10 / ⟳10) in the media
   /// notification, lock screen and system media controls. On by default.
@@ -143,6 +149,7 @@ class AppSettings {
     bool? resumeLastSong,
     bool? stopOnAppSwipe,
     bool? spotifyQueue,
+    bool? onlineLyrics,
     bool? seekButtonsInNotification,
     double? playbackSpeed,
     int? seekIntervalSeconds,
@@ -159,6 +166,7 @@ class AppSettings {
       resumeLastSong: resumeLastSong ?? this.resumeLastSong,
       stopOnAppSwipe: stopOnAppSwipe ?? this.stopOnAppSwipe,
       spotifyQueue: spotifyQueue ?? this.spotifyQueue,
+      onlineLyrics: onlineLyrics ?? this.onlineLyrics,
       seekButtonsInNotification:
           seekButtonsInNotification ?? this.seekButtonsInNotification,
       playbackSpeed: playbackSpeed ?? this.playbackSpeed,
@@ -182,6 +190,7 @@ class SettingsNotifier extends Notifier<AppSettings> {
   static const _kResumeLastSong = 'settings.resumeLastSong';
   static const _kStopOnAppSwipe = 'settings.stopOnAppSwipe';
   static const _kSpotifyQueue = 'settings.spotifyQueue';
+  static const _kOnlineLyrics = 'settings.onlineLyrics';
   static const _kSeekButtons = 'settings.seekButtonsInNotification';
   static const _kPlaybackSpeed = 'settings.playbackSpeed';
   static const _kSeekInterval = 'settings.seekIntervalSeconds';
@@ -203,6 +212,7 @@ class SettingsNotifier extends Notifier<AppSettings> {
       resumeLastSong: prefs.getBool(_kResumeLastSong) ?? true,
       stopOnAppSwipe: prefs.getBool(_kStopOnAppSwipe) ?? false,
       spotifyQueue: prefs.getBool(_kSpotifyQueue) ?? true,
+      onlineLyrics: prefs.getBool(_kOnlineLyrics) ?? true,
       seekButtonsInNotification: prefs.getBool(_kSeekButtons) ?? true,
       playbackSpeed: prefs.getDouble(_kPlaybackSpeed) ?? 1.0,
       seekIntervalSeconds: AppSettings.sanitizeSeekInterval(
@@ -243,6 +253,11 @@ class SettingsNotifier extends Notifier<AppSettings> {
   Future<void> setSpotifyQueue(bool v) {
     state = state.copyWith(spotifyQueue: v);
     return _prefs.setBool(_kSpotifyQueue, v);
+  }
+
+  Future<void> setOnlineLyrics(bool v) {
+    state = state.copyWith(onlineLyrics: v);
+    return _prefs.setBool(_kOnlineLyrics, v);
   }
 
   Future<void> setSeekButtonsInNotification(bool v) {

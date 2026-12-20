@@ -143,6 +143,16 @@ class SettingsScreen extends ConsumerWidget {
                   onChanged: notifier.setSpotifyQueue,
                 ),
                 SwitchListTile(
+                  secondary: const Icon(Icons.lyrics_outlined),
+                  title: const Text('Online lyrics'),
+                  subtitle: const Text(
+                    "Look up lyrics on LRCLIB and YouTube Music using the "
+                    "song's title, artist, album and duration.",
+                  ),
+                  value: settings.onlineLyrics,
+                  onChanged: notifier.setOnlineLyrics,
+                ),
+                SwitchListTile(
                   secondary: const Icon(Icons.swipe),
                   title: const Text('Stop on application swipe'),
                   subtitle: const Text(
