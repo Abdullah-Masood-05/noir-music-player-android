@@ -3,6 +3,18 @@
 Release notes for Noir Player. Each `## [x.y.z] - Title` section becomes the
 notes of the matching GitHub release.
 
+## [2.5.2] - Synced lyrics
+
+### 🎤 New: lyrics that follow the song
+- **A Lyrics button on the player.** Tap the speech-bubble button next to Up next and the artwork gives way to the lyrics. The seek bar and controls stay where they are; tap the button again to go back.
+- **Synced, line by line.** The current line is highlighted and kept about a third of the way down the screen. Scroll by hand and it waits a few seconds before following again. Tap any line to jump to that part of the song.
+- **Where lyrics come from**, in this order: a `.lrc` or `.txt` file next to the song, lyrics stored in the song's own tags (MP3, FLAC, Ogg, Opus, M4A), then LRCLIB and YouTube Music online. What was found is kept on your phone, so the next play is instant.
+- **Fix the timing or the match.** The lyrics menu nudges the timing by half a second either way, and "Search again" lets you pick the right lyrics by hand or mark a song as having none.
+- **Your choice.** Turn off **Settings → Playback → Online lyrics** to never look lyrics up online. Only the song's title, artist, album and length are sent when it's on.
+
+### 📦 Installing
+- **2.5.2 updates over 2.5.1 in place.** Your playlists, queue and settings stay as they are.
+
 ## [2.5.1] - A cleaner Settings screen
 
 ### 🎨 Settings, redesigned
