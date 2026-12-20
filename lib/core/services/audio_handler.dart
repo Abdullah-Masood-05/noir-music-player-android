@@ -160,6 +160,9 @@ class AudioPlayerHandler extends BaseAudioHandler {
   /// MediaItem extra holding the queue entry id of a source.
   static const _kUidExtra = 'uid';
 
+  /// MediaItem extra holding the YouTube video id of a Discover stream.
+  static const _kVideoIdExtra = 'videoId';
+
   Stream<Duration> get positionStream => _player.positionStream;
   Stream<Duration?> get durationStream => _player.durationStream;
 
@@ -502,6 +505,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
     required String title,
     required String artist,
     String? artUri,
+    String? videoId,
     AudioSource Function(MediaItem item)? source,
   }) async {
     if (_queueMode) {
@@ -513,6 +517,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
             artist: artist,
             album: 'Discover',
             artUri: (artUri != null && artUri.isNotEmpty) ? artUri : null,
+            videoId: videoId,
           ),
         ], 0).first;
         _loadedSongs = null;
@@ -540,6 +545,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
       artUri: (artUri != null && artUri.isNotEmpty)
           ? Uri.tryParse(artUri)
           : null,
+      extras: videoId == null ? null : {_kVideoIdExtra: videoId},
     );
     _songs = [];
     _sourceMatchesQueue = false;
@@ -1044,6 +1050,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
       path: path is String && path.isNotEmpty ? path : null,
       durationMs: item.duration?.inMilliseconds,
       artUri: item.artUri?.toString(),
+      videoId: item.extras?[_kVideoIdExtra] as String?,
     );
   }
 
@@ -1063,6 +1070,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
           : (songId != null ? _artCache[songId] : null),
       extras: {
         if (song.path != null) _kPathExtra: song.path,
+        if (song.videoId != null) _kVideoIdExtra: song.videoId,
         _kUidExtra: entry.uid,
       },
     );

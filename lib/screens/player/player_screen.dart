@@ -5,8 +5,10 @@ import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:just_audio/just_audio.dart' show LoopMode;
 
+import '../../core/state/lyrics.dart';
 import '../../core/state/playback.dart';
 import '../../core/state/settings.dart';
+import '../../widgets/lyrics_panel.dart';
 import '../../widgets/seek_button.dart';
 import '../../widgets/song_artwork.dart';
 import '../../widgets/up_next_sheet.dart';
@@ -19,6 +21,7 @@ class PlayerScreen extends ConsumerWidget {
     final theme = Theme.of(context);
     final primary = theme.colorScheme.primary;
     final mediaItem = ref.watch(mediaItemProvider).value;
+    final lyricsOpen = ref.watch(lyricsOpenProvider);
 
     final background = BoxDecoration(
       gradient: LinearGradient(
@@ -66,26 +69,41 @@ class PlayerScreen extends ConsumerWidget {
             // Clear the transparent app bar that the home shell draws over
             // this gradient.
             const SizedBox(height: kToolbarHeight),
+            // The lyrics replace only the artwork and track info: the seek bar
+            // and transport controls below stay where they are.
             Expanded(
-              child: Center(
-                child: SingleChildScrollView(
-                  // Room above the artwork for its glow: the scroll view
-                  // clips at its edges, which cut the glow off in a hard
-                  // line along the top of the cover.
-                  padding: const EdgeInsets.fromLTRB(24, 40, 24, 8),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      _Artwork(
-                        key: ValueKey(mediaItem.id),
-                        size: artSize,
-                        mediaItem: mediaItem,
-                      ),
-                      const SizedBox(height: 40),
-                      _TrackInfo(mediaItem: mediaItem),
-                    ],
-                  ),
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 300),
+                layoutBuilder: (current, previous) => Stack(
+                  fit: StackFit.expand,
+                  children: [...previous, ?current],
                 ),
+                child: lyricsOpen
+                    ? LyricsPanel(
+                        key: const ValueKey('lyrics'),
+                        mediaItem: mediaItem,
+                      )
+                    : Center(
+                        key: const ValueKey('artwork'),
+                        child: SingleChildScrollView(
+                          // Room above the artwork for its glow: the scroll
+                          // view clips at its edges, which cut the glow off
+                          // in a hard line along the top of the cover.
+                          padding: const EdgeInsets.fromLTRB(24, 40, 24, 8),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              _Artwork(
+                                key: ValueKey(mediaItem.id),
+                                size: artSize,
+                                mediaItem: mediaItem,
+                              ),
+                              const SizedBox(height: 40),
+                              _TrackInfo(mediaItem: mediaItem),
+                            ],
+                          ),
+                        ),
+                      ),
               ),
             ),
             SafeArea(
@@ -104,6 +122,7 @@ class PlayerScreen extends ConsumerWidget {
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
                           _ShuffleButton(),
+                          _LyricsButton(),
                           _UpNextButton(),
                           _RepeatButton(),
                         ],
@@ -301,6 +320,28 @@ class _ShuffleButton extends ConsumerWidget {
             ? theme.colorScheme.primary
             : theme.iconTheme.color?.withValues(alpha: 0.5),
       ),
+    );
+  }
+}
+
+/// Swaps the artwork for the synced lyrics, and back.
+class _LyricsButton extends ConsumerWidget {
+  const _LyricsButton();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
+    final open = ref.watch(lyricsOpenProvider);
+    return IconButton(
+      iconSize: 24,
+      tooltip: 'Lyrics',
+      isSelected: open,
+      onPressed: () => ref.read(lyricsOpenProvider.notifier).toggle(),
+      icon: Icon(
+        Icons.lyrics_outlined,
+        color: theme.iconTheme.color?.withValues(alpha: 0.5),
+      ),
+      selectedIcon: Icon(Icons.lyrics, color: theme.colorScheme.primary),
     );
   }
 }

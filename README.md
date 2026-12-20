@@ -34,6 +34,7 @@
 - [✨ Features](#-features)
 - [📥 Download](#-download)
 - [🧭 Discover](#-discover)
+- [🎤 Lyrics](#-lyrics)
 - [🖥️ Desktop version](#️-desktop-version)
 - [🛠️ Building from source](#️-building-from-source)
 - [🤝 Contributing](#-contributing)
@@ -47,6 +48,7 @@
 - **Background playback**: keeps playing with the screen off. Title, artist and cover show in the notification, on the lock screen and in system media controls such as the Samsung Now Bar.
 - **Discover**: browse trending songs or search for any song, then play it or download it. No account or API key needed.
 - **Downloads with tags**: Discover downloads are saved as M4A at YouTube's original quality, with the album cover, title and artist inside the file.
+- **Synced lyrics**: tap the lyrics button on the player to follow the song line by line. Tap a line to jump to it.
 - **Equalizer** with bands and presets.
 - **Playback controls**: skip back / forward by your own interval (5–60 s or custom), 0.5×–2× speed without pitch change, a sleep timer, repeat and shuffle, and an Up Next queue.
 - **Pauses for calls** and other interruptions, and resumes afterwards.
@@ -116,6 +118,34 @@ is called directly; the rest keep using the server. Keys are stored only on your
 | RapidAPI | iPhone (fallback only) | [rapidapi.com](https://rapidapi.com/) |
 
 Everything except Discover works offline.
+
+---
+
+## 🎤 Lyrics
+
+Tap the lyrics button (the speech-bubble icon next to **Up next**) on the player. The artwork gives way to the
+lyrics; the seek bar and controls stay where they are. The current line is highlighted and the list scrolls
+with the song. Tap a line to jump there, drag to look around (auto-scroll waits 4 seconds), and use the
+sliders icon for **timing** (−0.5 s / +0.5 s per song), **Search again** and **Use automatic**.
+
+Lyrics are looked up in this order, and the first one that has them wins:
+
+1. **Your own choice** for that song, from **Search again**.
+2. **A `.lrc` or `.txt` file next to the song** with the same name (`Song.mp3` and `Song.lrc`). Android may
+   hide that folder from the app; if so it is skipped.
+3. **Lyrics inside the song's tags**: ID3 `USLT` (MP3), Vorbis `LYRICS` (FLAC, Ogg, Opus) and MP4 `©lyr`
+   (M4A). Text with `[mm:ss.xx]` timestamps is shown synced, other text as plain lyrics.
+4. **What an earlier lookup found**, kept on your phone for next time. A song nobody has lyrics for is asked
+   about again after a day.
+5. **Online**, only when **Settings → Playback → Online lyrics** is on (it is by default):
+   [LRCLIB](https://lrclib.net) first, then YouTube Music's timed lyrics, then LRCLIB's plain text.
+
+**What is sent.** Only when Online lyrics is on and the song has no lyrics of its own: the song's title, artist,
+album and length go to LRCLIB (`lrclib.net`), and to YouTube Music (`music.youtube.com`) a search for
+"artist title" and the id of the matching video. No account, no key, no identifier of yours. Turn the setting
+off and nothing is asked; **Search again** still works because you asked for it. Lyrics are shown for personal
+listening; they come from LRCLIB's community and, on YouTube Music, from licensed providers such as Musixmatch
+(credited under the lyrics).
 
 ---
 

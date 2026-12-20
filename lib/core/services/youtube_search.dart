@@ -79,13 +79,36 @@ class YouTubeSearch {
     );
   }
 
+  /// YouTube Music's songs for [query] with their lengths, in its own order,
+  /// at most 20. Lyrics lookups use the length to tell the right recording
+  /// from a live version or a cover. Throws when YouTube can't be reached.
+  Future<List<YouTubeSongHit>> songHits(
+    String query, {
+    Duration timeout = _timeout,
+  }) async {
+    final text = query.trim();
+    if (text.isEmpty) return [];
+    return parseMusicSongHits(
+      await _search(
+        'music.youtube.com',
+        'WEB_REMIX',
+        '1.20251103.01.00',
+        text,
+        // "Songs" filter.
+        'EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D',
+        timeout: timeout,
+      ),
+    );
+  }
+
   Future<Map<String, Object?>> _search(
     String host,
     String clientName,
     String clientVersion,
     String query,
-    String params,
-  ) async {
+    String params, {
+    Duration timeout = _timeout,
+  }) async {
     final response = await _client
         .post(
           Uri.https(host, '/youtubei/v1/search', {'prettyPrint': 'false'}),
@@ -109,7 +132,7 @@ class YouTubeSearch {
             'params': Uri.decodeComponent(params),
           }),
         )
-        .timeout(_timeout);
+        .timeout(timeout);
     if (response.statusCode != 200) {
       throw http.ClientException(
         'HTTP ${response.statusCode} from YouTube search',
@@ -175,6 +198,78 @@ List<DiscoveredTrack> parseMusicSongs(Object? root, {int limit = 20}) {
     }
   }
   return songs;
+}
+
+/// A YouTube Music song result with its length, for matching a library song.
+class YouTubeSongHit {
+  const YouTubeSongHit({
+    required this.videoId,
+    required this.title,
+    required this.artist,
+    this.duration,
+  });
+
+  final String videoId;
+  final String title;
+  final String artist;
+
+  /// Null when the result does not show a length.
+  final Duration? duration;
+}
+
+final RegExp _clockPattern = RegExp(r'^(\d{1,2}):(\d{2})(?::(\d{2}))?$');
+
+/// "3:45" or "1:02:03" as a duration, or null.
+Duration? _parseClock(String text) {
+  final match = _clockPattern.firstMatch(text.trim());
+  if (match == null) return null;
+  final first = int.parse(match.group(1)!);
+  final second = int.parse(match.group(2)!);
+  final third = match.group(3);
+  return third == null
+      ? Duration(minutes: first, seconds: second)
+      : Duration(hours: first, minutes: second, seconds: int.parse(third));
+}
+
+/// The songs in a YouTube Music search answer with the length each shows,
+/// in the order listed, without repeats and at most [limit]. Items that don't
+/// look right are skipped; odd input never throws.
+@visibleForTesting
+List<YouTubeSongHit> parseMusicSongHits(Object? root, {int limit = 20}) {
+  final hits = <YouTubeSongHit>[];
+  final seen = <String>{};
+  for (final item in _findAll(root, 'musicResponsiveListItemRenderer')) {
+    if (hits.length >= limit) break;
+    try {
+      final id = _songVideoId(item);
+      if (id == null || seen.contains(id)) continue;
+      final columns = _list(item['flexColumns']);
+      final title = _columnRuns(
+        columns.isNotEmpty ? columns[0] : null,
+      ).map(_runText).join().trim();
+      if (title.isEmpty) continue;
+      final details = _columnRuns(columns.length > 1 ? columns[1] : null);
+      final artist = _songArtist(details);
+      if (artist.isEmpty) continue;
+      Duration? duration;
+      for (final run in details.reversed) {
+        duration = _parseClock(_runText(run));
+        if (duration != null) break;
+      }
+      seen.add(id);
+      hits.add(
+        YouTubeSongHit(
+          videoId: id,
+          title: title,
+          artist: artist,
+          duration: duration,
+        ),
+      );
+    } catch (_) {
+      // A shape we don't know: skip just this item.
+    }
+  }
+  return hits;
 }
 
 List<Object?> _list(Object? node) => node is List ? node : const [];

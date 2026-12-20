@@ -12,6 +12,7 @@ class QueueSong {
     this.path,
     this.durationMs,
     this.artUri,
+    this.videoId,
   });
 
   /// The media id: the MediaStore id for a local song.
@@ -27,6 +28,10 @@ class QueueSong {
   /// Remote cover, for a Discover stream.
   final String? artUri;
 
+  /// The YouTube video a Discover stream plays, when known. Lyrics lookups
+  /// use it to find the song's timed lyrics on YouTube Music.
+  final String? videoId;
+
   Map<String, dynamic> toJson() => {
     'id': id,
     'title': title,
@@ -35,6 +40,7 @@ class QueueSong {
     'path': path,
     'durationMs': durationMs,
     'artUri': artUri,
+    if (videoId != null) 'videoId': videoId,
   };
 
   /// Null when [json] is not a usable song.
@@ -46,6 +52,7 @@ class QueueSong {
     final path = json['path'];
     final duration = json['durationMs'];
     final art = json['artUri'];
+    final video = json['videoId'];
     return QueueSong(
       id: id.toString(),
       title: title,
@@ -54,6 +61,7 @@ class QueueSong {
       path: path is String && path.isNotEmpty ? path : null,
       durationMs: duration is int ? duration : null,
       artUri: art is String && art.isNotEmpty ? art : null,
+      videoId: video is String && video.isNotEmpty ? video : null,
     );
   }
 }
