@@ -173,8 +173,11 @@ void main() {
     expect(state().offsetMs, 500);
     expect(seen.last, 1);
     await controller.setOffset(99999);
+    await pump();
     expect(state().offsetMs, 30000);
+    expect(seen.last, 2);
     await controller.setOffset(0);
+    await pump();
     expect(seen.last, 0);
   });
 

@@ -208,8 +208,7 @@ Fetch<List<LrclibRecord>> parseLrclibSearch(int status, String body) {
       final decoded = _decode(body);
       if (decoded is! List) return const FetchFailed();
       final records = [
-        for (final item in decoded)
-          if (LrclibRecord.fromJson(item) case final record?) record,
+        for (final item in decoded) ?LrclibRecord.fromJson(item),
       ];
       return records.isEmpty ? const FetchMiss() : FetchHit(records);
     case 404:

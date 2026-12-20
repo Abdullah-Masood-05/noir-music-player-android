@@ -133,7 +133,7 @@ String normalize(String text) {
   return out.toString().trimRight();
 }
 
-/// Tags that say nothing: "Unknown Artist", "<unknown>", "Various Artists".
+/// Tags that say nothing: "Unknown Artist", `<unknown>`, "Various Artists".
 bool isPlaceholderArtist(String artist) {
   final normalized = normalize(artist);
   return normalized.isEmpty || _placeholderArtists.contains(normalized);

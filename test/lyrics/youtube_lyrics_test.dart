@@ -6,7 +6,6 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noir_player/core/lyrics/clean.dart';
-import 'package:noir_player/core/lyrics/lyrics_model.dart';
 import 'package:noir_player/core/lyrics/youtube_lyrics.dart';
 import 'package:noir_player/core/services/youtube_search.dart';
 

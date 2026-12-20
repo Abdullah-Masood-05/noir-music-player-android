@@ -131,7 +131,7 @@ class _PanelBody extends ConsumerWidget {
       duration: const Duration(milliseconds: 250),
       layoutBuilder: (current, previous) => Stack(
         fit: StackFit.expand,
-        children: [...previous, if (current != null) current],
+        children: [...previous, ?current],
       ),
       child: child,
     );

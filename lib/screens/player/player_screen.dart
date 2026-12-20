@@ -76,7 +76,7 @@ class PlayerScreen extends ConsumerWidget {
                 duration: const Duration(milliseconds: 300),
                 layoutBuilder: (current, previous) => Stack(
                   fit: StackFit.expand,
-                  children: [...previous, if (current != null) current],
+                  children: [...previous, ?current],
                 ),
                 child: lyricsOpen
                     ? LyricsPanel(
