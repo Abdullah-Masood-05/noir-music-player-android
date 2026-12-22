@@ -688,6 +688,8 @@ class AudioPlayerHandler extends BaseAudioHandler {
         (mediaItem.value != null && mediaItem.value!.id != id);
     if (takenOver()) return;
     _playIntent = false;
+    // Gone from the mini player at once; stopping can take a moment.
+    mediaItem.add(null);
     await _player.stop();
     if (takenOver()) return;
     mediaItem.add(null);
