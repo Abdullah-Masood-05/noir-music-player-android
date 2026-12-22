@@ -443,7 +443,7 @@ void main() {
       tester,
     ) async {
       await open(tester);
-      final play = find.byIcon(Icons.play_arrow_rounded);
+      final play = find.byIcon(Icons.play_circle_fill);
 
       await tester.tap(play);
       await tester.pump();

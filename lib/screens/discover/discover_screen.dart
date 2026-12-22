@@ -492,9 +492,10 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
                           : isCurrent
                           ? NowPlayingIndicator(color: primary, size: 20)
                           : IconButton(
-                              icon: const Icon(
-                                Icons.play_arrow_rounded,
-                                size: 28,
+                              icon: Icon(
+                                Icons.play_circle_fill,
+                                color: primary,
+                                size: 34,
                               ),
                               onPressed: () => _playTrack(track),
                             ),
