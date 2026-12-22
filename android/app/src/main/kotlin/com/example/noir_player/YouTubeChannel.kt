@@ -126,14 +126,22 @@ class YouTubeChannel(private val context: Context, messenger: BinaryMessenger) :
                     resolve(query, videoId)
                 }
             }
-            "download" -> run(result) {
-                download(
-                    url = call.argument<String>("url") ?: error("no url"),
-                    headers = call.argument<Map<String, String>>("headers") ?: emptyMap(),
-                    knownLength = call.argument<Number>("contentLength")?.toLong() ?: -1L,
-                    path = call.argument<String>("path") ?: error("no path"),
-                    id = call.argument<String>("id") ?: error("no id"),
-                )
+            "download" -> {
+                // Registered here, in the order the calls arrive, so a
+                // "cancel" that follows always finds it.
+                val id = call.argument<String>("id")
+                val job = Download()
+                if (id != null) downloads[id] = job
+                run(result) {
+                    download(
+                        url = call.argument<String>("url") ?: error("no url"),
+                        headers = call.argument<Map<String, String>>("headers") ?: emptyMap(),
+                        knownLength = call.argument<Number>("contentLength")?.toLong() ?: -1L,
+                        path = call.argument<String>("path") ?: error("no path"),
+                        id = id ?: error("no id"),
+                        job = job,
+                    )
+                }
             }
             "finish" -> run(result) {
                 finish(
@@ -144,13 +152,13 @@ class YouTubeChannel(private val context: Context, messenger: BinaryMessenger) :
                     cover = call.argument<ByteArray>("cover"),
                 )
             }
-            "cancel" -> run(result) {
-                val id = call.argument<String>("id") ?: error("no id")
-                downloads[id]?.let { job ->
-                    job.cancelled = true
-                    job.calls.forEach { it.cancel() }
+            "cancel" -> {
+                val job = call.argument<String>("id")?.let { downloads[it] }
+                job?.cancelled = true
+                run(result) {
+                    job?.calls?.forEach { it.cancel() }
+                    null
                 }
-                null
             }
             else -> result.notImplemented()
         }
@@ -296,13 +304,13 @@ class YouTubeChannel(private val context: Context, messenger: BinaryMessenger) :
         knownLength: Long,
         path: String,
         id: String,
+        job: Download,
     ): String {
-        val job = Download()
-        downloads[id] = job
         val file = File(path)
         file.parentFile?.mkdirs()
         file.delete()
         try {
+            if (job.cancelled) throw CancelledException()
             val total = if (knownLength > 0) knownLength else streamLength(url, headers, job)
             val received = AtomicLong(0)
             val lastReport = AtomicLong(0)
@@ -378,6 +386,8 @@ class YouTubeChannel(private val context: Context, messenger: BinaryMessenger) :
                 val request = streamRequest(url, headers, position, to, requestNumber.getAndIncrement())
                 val call = downloader.client.newCall(request)
                 job.calls.add(call)
+                // Cancelled between the check above and adding the call.
+                if (job.cancelled) call.cancel()
                 try {
                     call.execute().use { response ->
                         if (response.code != 206) {
@@ -414,6 +424,7 @@ class YouTubeChannel(private val context: Context, messenger: BinaryMessenger) :
     private fun streamLength(url: String, headers: Map<String, String>, job: Download): Long {
         val call = downloader.client.newCall(streamRequest(url, headers, 0, 0, 0))
         job.calls.add(call)
+        if (job.cancelled) call.cancel()
         try {
             call.execute().use { response ->
                 return response.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull()

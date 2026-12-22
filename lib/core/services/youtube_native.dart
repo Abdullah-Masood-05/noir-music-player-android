@@ -75,8 +75,13 @@ class YouTubeNative {
   /// Search and download in Dart (iOS) rather than natively (Android).
   final bool _here;
 
-  /// Downloads running here, by id, that were asked to stop.
-  final Set<String> _cancelled = {};
+  /// Downloads running here, by id; completing one stops it.
+  final Map<String, Completer<void>> _stops = {};
+
+  /// Shared by all downloads: each new stream from the channel would take
+  /// over the others' progress, and stop it for all when one ended.
+  late final Stream<dynamic> _progressEvents = _progress
+      .receiveBroadcastStream();
 
   http.Client get _http => _client ?? (_ownClient ??= http.Client());
 
@@ -118,26 +123,27 @@ class YouTubeNative {
     void Function(int received, int total)? onProgress,
   }) async {
     if (_here) {
-      _cancelled.remove(id);
+      final stop = _stops[id] = Completer<void>();
       try {
         return await downloadYouTubeAudio(
           _http,
           audio,
           path,
           onProgress: onProgress,
-          cancelled: () => _cancelled.contains(id),
+          cancelled: () => stop.isCompleted,
+          abort: stop.future,
         );
       } on DiscoverException {
         rethrow;
       } catch (e) {
         throw DiscoverException(friendlyYouTubeError('$e'));
       } finally {
-        _cancelled.remove(id);
+        _stops.remove(id);
       }
     }
     StreamSubscription<dynamic>? sub;
     if (onProgress != null) {
-      sub = _progress.receiveBroadcastStream().listen((event) {
+      sub = _progressEvents.listen((event) {
         if (event is Map && event['id'] == id) {
           final received = event['received'];
           final total = event['total'];
@@ -191,7 +197,8 @@ class YouTubeNative {
 
   Future<void> cancel(String id) async {
     if (_here) {
-      _cancelled.add(id);
+      final stop = _stops[id];
+      if (stop != null && !stop.isCompleted) stop.complete();
       return;
     }
     try {
@@ -374,23 +381,41 @@ YouTubeAudio parseYouTubeAudio(Map<String, Object?>? map) {
 /// Saves [audio]'s stream to [path] in 1 MiB ranges, four at a time, like
 /// the Android side does: one long request gets slowed to playback speed. A
 /// range that fails is asked for again twice, unless YouTube refused it
-/// (HTTP 4xx).
+/// (HTTP 4xx). Once [cancelled] says so no more is asked for, [abort] ends
+/// the requests under way, and the file is removed.
 Future<File> downloadYouTubeAudio(
   http.Client client,
   YouTubeAudio audio,
   String path, {
   void Function(int received, int total)? onProgress,
   bool Function()? cancelled,
+  Future<void>? abort,
   int chunkSize = 1024 * 1024,
   int parallel = 4,
 }) async {
   var requestNumber = 0;
+  http.BaseRequest ranged(int start, int end) {
+    final request = youTubeStreamRequest(audio, start, end, requestNumber++);
+    if (abort == null) return request;
+    return http.AbortableRequest(
+        request.method,
+        request.url,
+        abortTrigger: abort,
+      )
+      ..headers.addAll(request.headers)
+      ..bodyBytes = request.bodyBytes;
+  }
+
+  void checkCancelled() {
+    if (cancelled?.call() ?? false) {
+      throw const HttpException('Download cancelled.');
+    }
+  }
+
   var total = audio.contentLength;
   if (total <= 0) {
     // Not given: ask for the first byte and read the size from the answer.
-    final response = await client.send(
-      youTubeStreamRequest(audio, 0, 0, requestNumber++),
-    );
+    final response = await client.send(ranged(0, 0));
     await response.stream.drain<void>();
     if (response.statusCode >= 400) {
       throw HttpException('HTTP ${response.statusCode} from YouTube');
@@ -430,12 +455,10 @@ Future<File> downloadYouTubeAudio(
 
   Future<List<int>> fetch(int start, int end) async {
     for (var attempt = 0; ; attempt++) {
-      if (cancelled?.call() ?? false) {
-        throw const HttpException('Download cancelled.');
-      }
+      checkCancelled();
       try {
         final response = await client
-            .send(youTubeStreamRequest(audio, start, end, requestNumber++))
+            .send(ranged(start, end))
             .timeout(const Duration(seconds: 20));
         final status = response.statusCode;
         if (status != 206 && status != 200) {
@@ -457,6 +480,7 @@ Future<File> downloadYouTubeAudio(
       } catch (_) {
         if (attempt >= 2) rethrow;
       }
+      checkCancelled();
       await Future<void>.delayed(Duration(milliseconds: 500 * (attempt + 1)));
     }
   }
@@ -480,6 +504,7 @@ Future<File> downloadYouTubeAudio(
     ]);
     await writing;
     await out.close();
+    checkCancelled();
     report(force: true);
     return file;
   } catch (_) {

@@ -212,14 +212,7 @@ class _HomeScreenState extends State<HomeScreen>
         children: [
           DrawerHeader(
             decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [
-                  theme.colorScheme.primary.withValues(alpha: 0.45),
-                  theme.scaffoldBackgroundColor,
-                ],
-              ),
+              color: theme.colorScheme.primary.withValues(alpha: 0.12),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,

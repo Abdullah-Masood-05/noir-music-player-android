@@ -26,6 +26,52 @@ enum DownloadResult {
   noSource,
   failed,
   permissionDenied,
+  cancelled,
+}
+
+/// Thrown inside a download once the user has cancelled it.
+class DownloadCancelled implements Exception {
+  const DownloadCancelled();
+
+  @override
+  String toString() => 'Download cancelled.';
+}
+
+/// One running download, so it can be cancelled.
+class DownloadJob {
+  final Completer<void> _cancelled = Completer<void>();
+
+  /// Set once the file is complete in the music folder: too late to cancel.
+  bool saved = false;
+
+  /// Stops the transfer now running, if any.
+  void Function()? stopTransfer;
+
+  bool get isCancelled => _cancelled.isCompleted;
+
+  Future<void> get whenCancelled => _cancelled.future;
+
+  void cancel() {
+    if (isCancelled) return;
+    _cancelled.complete();
+    stopTransfer?.call();
+  }
+
+  /// Throws [DownloadCancelled] if the download was cancelled.
+  void check() {
+    if (isCancelled) throw const DownloadCancelled();
+  }
+
+  /// [work]'s result, unless the download is cancelled first; [work] then
+  /// finishes unheeded. Only for work that leaves nothing behind.
+  Future<T> unlessCancelled<T>(Future<T> work) async {
+    final result = await Future.any<T>([
+      work,
+      whenCancelled.then<T>((_) => throw const DownloadCancelled()),
+    ]);
+    check();
+    return result;
+  }
 }
 
 /// The app's Discover service. Reads the keys and music folder from Settings
@@ -56,12 +102,26 @@ class MusicDiscoveryService {
     required http.Client client,
     YouTubeNative? youtube,
     YouTubeSearch? songSearch,
-  }) : _api = DiscoverApi(keys: keys, client: client),
+    bool? findOnPhone,
+    bool? backendFallback,
+    Future<Directory> Function()? tempDirectory,
+  }) : _onPhone = findOnPhone ?? YouTubeNative.available,
+       _backendFallback = backendFallback ?? (!kIsWeb && Platform.isIOS),
+       _tempDirectory = tempDirectory ?? getTemporaryDirectory,
+       _api = DiscoverApi(keys: keys, client: client),
        _musicFolder = musicFolder,
        _audioQuery = audioQuery,
        _client = client,
        _youtube = youtube ?? YouTubeNative(client: client),
        _songSearch = songSearch ?? YouTubeSearch(client);
+
+  /// Whether downloads are found on the phone's YouTube.
+  final bool _onPhone;
+
+  /// Whether the backend is asked when the phone finds nothing to download.
+  final bool _backendFallback;
+
+  final Future<Directory> Function() _tempDirectory;
 
   /// YouTube on the phone (NewPipe Extractor on Android, YouTubeKit on
   /// iOS): finds, plays and downloads songs.
@@ -91,11 +151,12 @@ class MusicDiscoveryService {
   /// [track]'s YouTube audio: a recent lookup, or a new one. With
   /// [videoId] (a retry) that video is resolved again, fresh. A track that
   /// came with its video uses it, and is searched for by name only if that
-  /// video can't be resolved.
+  /// video can't be resolved (and the caller hasn't [cancelled]).
   @visibleForTesting
   Future<YouTubeAudio> youtubeAudio(
     DiscoveredTrack track, {
     String? videoId,
+    bool Function()? cancelled,
   }) async {
     final key = trackKey(track);
     final exact = videoId ?? _knownVideoId(track);
@@ -116,7 +177,9 @@ class MusicDiscoveryService {
         videoId: exact,
       );
     } on DiscoverException {
-      if (videoId != null || exact == null) rethrow;
+      if (videoId != null || exact == null || (cancelled?.call() ?? false)) {
+        rethrow;
+      }
       audio = await _youtube.resolve(query: byName);
     }
     _resolved[key] = (audio: audio, at: DateTime.now());
@@ -146,8 +209,15 @@ class MusicDiscoveryService {
   final Map<String, String> _downloaded = {};
   bool _downloadedLoaded = false;
 
-  /// Keys of downloads currently running, to avoid concurrent duplicates.
-  final Set<String> _inProgressKeys = {};
+  /// Downloads currently running, by track key, to avoid concurrent
+  /// duplicates. A cancelled one is removed at once.
+  final Map<String, DownloadJob> _jobs = {};
+
+  /// Music folder paths being written, so two downloads never share a file.
+  final Set<String> _claimedPaths = {};
+
+  /// Makes download ids unique even within the same microsecond.
+  int _downloadCount = 0;
 
   /// Stable identity for a track, used for de-duplicating downloads.
   String trackKey(DiscoveredTrack track) => '${track.name}-${track.artist}';
@@ -197,8 +267,8 @@ class MusicDiscoveryService {
   }
 
   /// A downloadable audio link for [videoId].
-  Future<String> getDownloadUrl(String videoId) =>
-      _api.resolveAudioLink(videoId);
+  Future<String> getDownloadUrl(String videoId, {bool Function()? cancelled}) =>
+      _api.resolveAudioLink(videoId, cancelled: cancelled);
 
   /// The audio stream to play [track] from, and its YouTube video. With
   /// [videoId] (a retry) that video is used again instead of searching.
@@ -231,19 +301,26 @@ class MusicDiscoveryService {
 
   Future<ResolvedStream> _resolveWithBackend(
     DiscoveredTrack track,
-    String? videoId,
-  ) async {
+    String? videoId, {
+    bool Function()? cancelled,
+  }) async {
     final known = videoId ?? _knownVideoId(track);
     if (known != null) {
       try {
-        return ResolvedStream(videoId: known, url: await getDownloadUrl(known));
+        return ResolvedStream(
+          videoId: known,
+          url: await getDownloadUrl(known, cancelled: cancelled),
+        );
       } on DiscoverException {
         // A retry fails as before; a song's own video falls back to a search.
-        if (videoId != null) rethrow;
+        if (videoId != null || (cancelled?.call() ?? false)) rethrow;
       }
     }
     final id = await fetchYoutubeVideoId(track.name, track.artist);
-    return ResolvedStream(videoId: id, url: await getDownloadUrl(id));
+    return ResolvedStream(
+      videoId: id,
+      url: await getDownloadUrl(id, cancelled: cancelled),
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -322,7 +399,18 @@ class MusicDiscoveryService {
     return false;
   }
 
-  bool isDownloading(String key) => _inProgressKeys.contains(key);
+  bool isDownloading(String key) => _jobs.containsKey(key);
+
+  /// Cancels the download of [key], so it can be started again at once.
+  /// Returns false if there is none, or its file is already saved (it then
+  /// ends as a success).
+  bool cancelDownload(String key) {
+    final job = _jobs[key];
+    if (job == null || job.saved) return false;
+    _jobs.remove(key);
+    job.cancel();
+    return true;
+  }
 
   Future<void> _markDownloaded(String key, String path) async {
     _downloaded[key] = path;
@@ -353,66 +441,104 @@ class MusicDiscoveryService {
     void Function(int received, int total)? onProgress,
     void Function(String message)? onError,
   }) async {
-    await loadDownloadedKeys();
     final key = trackKey(track);
-
-    if (isDownloaded(key)) return DownloadResult.alreadyExists;
-    if (!_inProgressKeys.add(key)) return DownloadResult.inProgress;
+    // Registered before the first await, so an early cancel finds it.
+    if (_jobs.containsKey(key)) return DownloadResult.inProgress;
+    final job = _jobs[key] = DownloadJob();
 
     try {
-      // We write straight into the public Music folder, which needs storage
-      // access. Fail fast (before hitting the network) if it isn't granted.
-      if (!await _ensureWritePermission()) {
-        return DownloadResult.permissionDenied;
-      }
-
-      // On iOS, where finding songs on the phone is newer, the backend is
-      // asked when the phone finds nothing.
-      String? phoneError;
-      if (YouTubeNative.available) {
-        final result = await _downloadWithYouTube(
-          track,
-          key,
-          coverUrl: coverUrl,
-          onProgress: onProgress,
-          onError: (message) => phoneError = message,
-        );
-        if (!Platform.isIOS || result != DownloadResult.noSource) {
-          if (phoneError != null) onError?.call(phoneError!);
-          return result;
-        }
-      }
-
-      final String mp3Url;
-      try {
-        mp3Url = (await _resolveWithBackend(track, null)).url;
-      } on DiscoverException catch (e) {
-        onError?.call(phoneError ?? e.message);
-        return DownloadResult.noSource;
-      }
-
-      final savedUri = await saveFile(
-        mp3Url,
-        track.name,
-        onProgress: onProgress,
-        tag: (file) => _tag(file, track, coverUrl),
+      final result = await _runDownload(
+        track,
+        key,
+        job,
+        coverUrl: coverUrl,
+        // A cancelled download reports nothing more.
+        onProgress: onProgress == null
+            ? null
+            : (received, total) {
+                if (!job.isCancelled) onProgress(received, total);
+              },
+        onError: (message) {
+          if (!job.isCancelled) onError?.call(message);
+        },
       );
-      if (savedUri == null) {
-        final check = await checkStreamUrl(mp3Url);
-        if (check.problem != StreamProblem.none) {
-          onError?.call(check.message('download'));
-        }
-        return DownloadResult.failed;
-      }
-
-      await _markDownloaded(key, savedUri);
-      return DownloadResult.success;
+      return job.isCancelled ? DownloadResult.cancelled : result;
     } catch (e) {
+      if (job.isCancelled) return DownloadResult.cancelled;
       _logError('Error downloading ${track.name}: $e');
       return DownloadResult.failed;
     } finally {
-      _inProgressKeys.remove(key);
+      // After a cancel, the entry may already belong to a newer download.
+      if (identical(_jobs[key], job)) _jobs.remove(key);
     }
+  }
+
+  Future<DownloadResult> _runDownload(
+    DiscoveredTrack track,
+    String key,
+    DownloadJob job, {
+    Future<String?>? coverUrl,
+    void Function(int received, int total)? onProgress,
+    required void Function(String message) onError,
+  }) async {
+    await loadDownloadedKeys();
+    job.check();
+    if (isDownloaded(key)) return DownloadResult.alreadyExists;
+
+    // We write straight into the public Music folder, which needs storage
+    // access. Fail fast (before hitting the network) if it isn't granted.
+    if (!await _ensureWritePermission()) {
+      return DownloadResult.permissionDenied;
+    }
+    job.check();
+
+    // On iOS, where finding songs on the phone is newer, the backend is
+    // asked when the phone finds nothing.
+    String? phoneError;
+    if (_onPhone) {
+      final result = await _downloadWithYouTube(
+        track,
+        key,
+        job,
+        coverUrl: coverUrl,
+        onProgress: onProgress,
+        onError: (message) => phoneError = message,
+      );
+      if (!_backendFallback || result != DownloadResult.noSource) {
+        if (phoneError != null) onError(phoneError!);
+        return result;
+      }
+      job.check();
+    }
+
+    final String mp3Url;
+    try {
+      mp3Url = (await job.unlessCancelled(
+        _resolveWithBackend(track, null, cancelled: () => job.isCancelled),
+      )).url;
+    } on DiscoverException catch (e) {
+      onError(phoneError ?? e.message);
+      return DownloadResult.noSource;
+    }
+
+    final savedUri = await saveFile(
+      mp3Url,
+      track.name,
+      job: job,
+      onProgress: onProgress,
+      tag: (file) => _tag(file, track, coverUrl, job),
+    );
+    if (savedUri == null) {
+      job.check();
+      final check = await job.unlessCancelled(checkStreamUrl(mp3Url));
+      if (check.problem != StreamProblem.none) {
+        onError(check.message('download'));
+      }
+      return DownloadResult.failed;
+    }
+
+    await _markDownloaded(key, savedUri);
+    return DownloadResult.success;
   }
 
   /// The audio is fetched from YouTube on the phone into the app's
@@ -420,28 +546,33 @@ class MusicDiscoveryService {
   /// artist and cover inside, then moved into the music folder.
   Future<DownloadResult> _downloadWithYouTube(
     DiscoveredTrack track,
-    String key, {
+    String key,
+    DownloadJob job, {
     Future<String?>? coverUrl,
     void Function(int received, int total)? onProgress,
     void Function(String message)? onError,
   }) async {
     final YouTubeAudio audio;
     try {
-      audio = await youtubeAudio(track);
+      audio = await job.unlessCancelled(
+        youtubeAudio(track, cancelled: () => job.isCancelled),
+      );
     } on DiscoverException catch (e) {
       onError?.call(e.message);
       return DownloadResult.noSource;
     }
     // Look the cover up while the audio downloads.
     final cover = _coverBytes(track, coverUrl);
-    final dir = '${(await getTemporaryDirectory()).path}/youtube';
-    final id = 'dl${DateTime.now().microsecondsSinceEpoch}';
+    final dir = '${(await _tempDirectory()).path}/youtube';
+    final id = 'dl${DateTime.now().microsecondsSinceEpoch}_${_downloadCount++}';
     final raw = '$dir/$id.part';
     final rebuilt = '$dir/$id.m4a';
     final plain = '$dir/$id.${audio.ext}';
     try {
       final File downloaded;
+      job.check();
       try {
+        job.stopTransfer = () => unawaited(_youtube.cancel(id));
         downloaded = await _youtube.download(
           audio,
           path: raw,
@@ -449,27 +580,34 @@ class MusicDiscoveryService {
           onProgress: onProgress,
         );
       } on DiscoverException catch (e) {
+        // Stopped on purpose: the link is fine.
+        job.check();
         _resolved.remove(key);
         onError?.call(e.message);
         return DownloadResult.failed;
+      } finally {
+        job.stopTransfer = null;
       }
+      job.check();
       File? finished;
       if (audio.ext == 'm4a') {
+        final art = await job.unlessCancelled(cover);
         try {
           finished = await _youtube.finish(
             downloaded,
             rebuilt,
             title: track.name,
             artist: track.artist,
-            cover: await cover,
+            cover: art,
           );
         } catch (e) {
           // Keep the song even if it can't be rebuilt: it still plays.
           _logError('Finishing ${track.name} failed: $e');
         }
       }
+      job.check();
       final source = finished ?? await downloaded.rename(plain);
-      final saved = await saveLocalFile(source, track.name);
+      final saved = await saveLocalFile(source, track.name, job: job);
       if (saved == null) return DownloadResult.failed;
       await _markDownloaded(key, saved);
       return DownloadResult.success;
@@ -532,19 +670,28 @@ class MusicDiscoveryService {
   Future<String?> saveFile(
     String url,
     String rawFilename, {
+    DownloadJob? job,
     Function(int received, int total)? onProgress,
     Future<void> Function(File file)? tag,
   }) async {
+    String? filePath;
     try {
-      final filePath = await _newFilePath(rawFilename, 'mp3');
-      await _download(url, filePath, onProgress);
+      filePath = await _newFilePath(rawFilename, 'mp3');
+      job?.check();
+      await _download(url, filePath, onProgress, abort: job?.whenCancelled);
+      job?.check();
       // Before the media scan, so the Library reads the new tags.
       if (tag != null) await tag(File(filePath));
+      job?.check();
+      job?.saved = true;
       await _register(filePath);
       return filePath;
     } catch (e) {
       _logError('Error saving file: $e');
+      if (filePath != null) await _deleteQuietly(File(filePath));
       return null;
+    } finally {
+      _claimedPaths.remove(filePath);
     }
   }
 
@@ -554,14 +701,17 @@ class MusicDiscoveryService {
   Future<String?> saveLocalFile(
     File source,
     String rawFilename, {
+    DownloadJob? job,
     Future<void> Function(File file)? tag,
   }) async {
+    String? filePath;
     try {
       final dot = source.path.lastIndexOf('.');
       final ext = dot > 0
           ? source.path.substring(dot + 1).toLowerCase()
           : 'm4a';
-      final filePath = await _newFilePath(rawFilename, ext);
+      filePath = await _newFilePath(rawFilename, ext);
+      job?.check();
       // Copy, not rename: the cache and the music folder can be on
       // different storage.
       await source.copy(filePath);
@@ -570,19 +720,29 @@ class MusicDiscoveryService {
       } catch (_) {}
       // Only MP3 tags are written here; M4As are tagged when rebuilt.
       if (tag != null && ext == 'mp3') await tag(File(filePath));
+      job?.check();
+      job?.saved = true;
       await _register(filePath);
       return filePath;
     } catch (e) {
       _logError('Error saving file: $e');
-      try {
-        if (await source.exists()) await source.delete();
-      } catch (_) {}
+      if (filePath != null) await _deleteQuietly(File(filePath));
+      await _deleteQuietly(source);
       return null;
+    } finally {
+      _claimedPaths.remove(filePath);
     }
   }
 
+  Future<void> _deleteQuietly(File file) async {
+    try {
+      if (await file.exists()) await file.delete();
+    } catch (_) {}
+  }
+
   /// A free path in the music folder for [rawFilename] with [ext], without
-  /// clobbering an existing file of the same name.
+  /// clobbering an existing file of the same name. It stays claimed until the
+  /// caller removes it from [_claimedPaths].
   Future<String> _newFilePath(String rawFilename, String ext) async {
     var base = _sanitizeFileName(rawFilename);
     final suffix = '.$ext';
@@ -594,7 +754,7 @@ class MusicDiscoveryService {
     if (!await dir.exists()) await dir.create(recursive: true);
     var filePath = '$folder/$base$suffix';
     var n = 1;
-    while (await File(filePath).exists()) {
+    while (await File(filePath).exists() || !_claimedPaths.add(filePath)) {
       filePath = '$folder/$base ($n)$suffix';
       n++;
     }
@@ -618,9 +778,12 @@ class MusicDiscoveryService {
   Future<void> _download(
     String url,
     String filePath,
-    Function(int received, int total)? onProgress,
-  ) async {
-    final response = await _client.send(http.Request('GET', Uri.parse(url)));
+    Function(int received, int total)? onProgress, {
+    Future<void>? abort,
+  }) async {
+    final response = await _client.send(
+      http.AbortableRequest('GET', Uri.parse(url), abortTrigger: abort),
+    );
     if (response.statusCode < 200 || response.statusCode >= 300) {
       await response.stream.drain<void>();
       throw HttpException('HTTP ${response.statusCode}', uri: Uri.parse(url));
@@ -654,13 +817,16 @@ class MusicDiscoveryService {
     File file,
     DiscoveredTrack track,
     Future<String?>? coverUrl,
+    DownloadJob job,
   ) async {
     try {
+      // Waiting for the cover can take a while; a cancel ends the wait.
+      final cover = await job.unlessCancelled(_coverBytes(track, coverUrl));
       await Id3Tagger.write(
         file,
         title: track.name,
         artist: track.artist,
-        cover: await _coverBytes(track, coverUrl),
+        cover: cover,
       );
     } catch (e) {
       _logError('Tagging failed for ${file.path}: $e');

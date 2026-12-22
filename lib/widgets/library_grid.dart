@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../core/theme/app_theme.dart';
+
 /// Two-column grid of artwork cards used by the Albums and Artists tabs.
 class LibraryGrid extends StatelessWidget {
   const LibraryGrid({
@@ -10,10 +12,6 @@ class LibraryGrid extends StatelessWidget {
 
   final int itemCount;
   final IndexedWidgetBuilder itemBuilder;
-
-  /// Cards above this index pop in when first built; later ones appear
-  /// straight away instead of starting an ever-longer animation.
-  static const _animatedCards = 8;
 
   @override
   Widget build(BuildContext context) {
@@ -26,20 +24,7 @@ class LibraryGrid extends StatelessWidget {
         childAspectRatio: 0.75,
       ),
       itemCount: itemCount,
-      itemBuilder: (context, index) {
-        final card = itemBuilder(context, index);
-        if (index >= _animatedCards) return card;
-        return TweenAnimationBuilder<double>(
-          duration: Duration(milliseconds: 300 + index * 50),
-          tween: Tween(begin: 0.0, end: 1.0),
-          curve: Curves.easeOutCubic,
-          builder: (context, value, child) => Transform.scale(
-            scale: 0.8 + (0.2 * value),
-            child: Opacity(opacity: value, child: child),
-          ),
-          child: card,
-        );
-      },
+      itemBuilder: itemBuilder,
     );
   }
 }
@@ -65,8 +50,10 @@ class LibraryCard extends StatelessWidget {
     return GestureDetector(
       onTap: onTap,
       child: Card(
-        elevation: 4,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(50)),
+        elevation: 0,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppTheme.artworkRadius),
+        ),
         clipBehavior: Clip.antiAlias,
         child: Stack(
           fit: StackFit.expand,
@@ -128,7 +115,7 @@ class LibraryCard extends StatelessWidget {
   }
 }
 
-/// Gradient tile with an icon, shown while a card has no artwork.
+/// Tinted tile with an icon, shown while a card has no artwork.
 class LibraryCardPlaceholder extends StatelessWidget {
   const LibraryCardPlaceholder({
     super.key,
@@ -142,16 +129,7 @@ class LibraryCardPlaceholder extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            color.withValues(alpha: 0.35),
-            color.withValues(alpha: 0.12),
-          ],
-        ),
-      ),
+      color: color.withValues(alpha: 0.12),
       child: Center(
         child: Icon(icon, size: 80, color: color.withValues(alpha: 0.6)),
       ),

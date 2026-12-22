@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:just_audio/just_audio.dart'
     show PlayerException, PlayerInterruptedException;
@@ -17,6 +16,7 @@ import '../../core/state/library.dart';
 import '../../core/state/playback.dart';
 import '../../core/state/settings.dart';
 import '../../core/theme/app_theme.dart';
+import '../../widgets/app_search_field.dart';
 import '../../widgets/now_playing_indicator.dart';
 import '../../widgets/song_artwork.dart';
 
@@ -39,7 +39,9 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
   List<DiscoveredTrack> _tracks = [];
   bool _isLoading = true;
   bool _isSearching = false;
-  String? _loadingTrack;
+
+  /// The play that is loading, if any: its row shows the spinner.
+  _PlayAttempt? _loading;
   final Map<String, double> _downloadProgress = {};
 
   /// Counts plays started here; a slower, older play stops once a newer one
@@ -123,11 +125,25 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
     }
   }
 
+  /// Stops the song that is still loading from being played.
+  void _cancelLoad() {
+    final attempt = _loading;
+    if (attempt == null) return;
+    attempt.cancelled = true;
+    setState(() => _loading = null);
+    // Only once the player was given the song is there something to clear.
+    final streamId = attempt.streamId;
+    if (streamId != null) {
+      unawaited(ref.read(audioHandlerProvider)?.clearFailedStream(streamId));
+    }
+  }
+
   Future<void> _playTrack(DiscoveredTrack track) async {
     final key = _keyFor(track);
     final generation = ++_playGeneration;
-    bool superseded() => generation != _playGeneration;
-    setState(() => _loadingTrack = key);
+    final attempt = _PlayAttempt(key);
+    bool superseded() => attempt.cancelled || generation != _playGeneration;
+    setState(() => _loading = attempt);
     // The lock screen, notification and player show this cover; look it up
     // while the audio link resolves.
     final cover = track.imageUrl.isEmpty
@@ -137,6 +153,7 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
         : Future<Cover?>.value(null);
     try {
       var source = await _discoveryService.resolveStream(track);
+      if (superseded()) return;
 
       // Play through the main player so it shows in the player / mini-player /
       // notification and is fully controllable.
@@ -148,10 +165,13 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
               const Duration(seconds: 2),
               onTimeout: () => null,
             ))?.large;
+      if (superseded()) return;
       final id = 'discover:$key';
       Future<void> play() {
         final youtube = source.youtube;
+        attempt.streamId = id;
         return handler.playStream(
+          cancelled: () => attempt.cancelled,
           id: id,
           url: source.url,
           title: track.name,
@@ -210,21 +230,28 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
         );
       }
       if (!mounted) return;
-      setState(() => _loadingTrack = null);
+      setState(() => _loading = null);
       widget.onNavigateToPlayer();
     } on PlayerInterruptedException {
-      // Another song was started before this one loaded.
-      if (mounted && _loadingTrack == key) setState(() => _loadingTrack = null);
+      // Another song was started before this one loaded, or it was cancelled.
     } catch (e) {
       if (!mounted || superseded()) return;
-      setState(() => _loadingTrack = null);
       _showSnack(_errorText(e, 'Error playing track'));
     } finally {
-      // A newer play took over: drop this one's spinner only.
-      if (mounted && superseded() && _loadingTrack == key) {
-        setState(() => _loadingTrack = null);
+      // Drop this play's spinner only, never a newer one's (which may be for
+      // the same song, started again after a cancel).
+      if (mounted && identical(_loading, attempt)) {
+        setState(() => _loading = null);
       }
     }
+  }
+
+  void _cancelDownload(DiscoveredTrack track) {
+    final key = _keyFor(track);
+    // Too late once the file is saved: it finishes as a success.
+    if (!_discoveryService.cancelDownload(key)) return;
+    setState(() => _downloadProgress.remove(key));
+    _showSnack('Download cancelled');
   }
 
   Future<void> _downloadTrack(DiscoveredTrack track) async {
@@ -253,7 +280,9 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
       },
       onError: (message) => errorMessage = message,
     );
-    if (!mounted) return;
+    // A cancelled download was tidied up when it was cancelled, and the song
+    // may be downloading again by now.
+    if (!mounted || result == DownloadResult.cancelled) return;
     setState(() => _downloadProgress.remove(key));
 
     switch (result) {
@@ -282,6 +311,7 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
         );
         break;
       case DownloadResult.inProgress:
+      case DownloadResult.cancelled:
         break;
     }
   }
@@ -317,7 +347,7 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
           child: Column(
             children: [
               const SizedBox(height: kToolbarHeight),
-              _searchBar(theme),
+              _searchBar(),
               Expanded(child: _content(theme)),
             ],
           ),
@@ -326,34 +356,16 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
     );
   }
 
-  Widget _searchBar(ThemeData theme) {
+  Widget _searchBar() {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-      child: TextField(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+      child: AppSearchField(
         controller: _searchController,
+        hintText: 'Search songs, artists…',
         textInputAction: TextInputAction.search,
         onSubmitted: _searchSongs,
         onChanged: (_) => setState(() {}),
-        decoration: InputDecoration(
-          hintText: 'Search songs, artists…',
-          prefixIcon: const Icon(Icons.search),
-          suffixIcon: _searchController.text.isNotEmpty
-              ? IconButton(
-                  icon: const Icon(Icons.clear),
-                  onPressed: () {
-                    _searchController.clear();
-                    _loadTrending();
-                  },
-                )
-              : null,
-          filled: true,
-          fillColor: theme.colorScheme.surface,
-          contentPadding: const EdgeInsets.symmetric(vertical: 0),
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(28),
-            borderSide: BorderSide.none,
-          ),
-        ),
+        onClear: _loadTrending,
       ),
     );
   }
@@ -383,12 +395,12 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
     }
 
     return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(8, 4, 8, 88),
+      padding: const EdgeInsets.only(top: 4, bottom: 88),
       itemCount: _tracks.length + 1,
       itemBuilder: (context, i) {
         if (i == 0) {
           return Padding(
-            padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
             child: Row(
               children: [
                 Icon(
@@ -405,15 +417,14 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
             ),
           );
         }
-        final index = i - 1;
-        return _trackCard(_tracks[index], index, theme);
+        return _trackRow(_tracks[i - 1], theme);
       },
     );
   }
 
-  Widget _trackCard(DiscoveredTrack track, int index, ThemeData theme) {
+  Widget _trackRow(DiscoveredTrack track, ThemeData theme) {
     final key = _keyFor(track);
-    final isLoading = _loadingTrack == key;
+    final isLoading = _loading?.key == key;
     final progress = _downloadProgress[key];
     final isDownloaded = _discoveryService.isDownloaded(key);
     final primary = theme.colorScheme.primary;
@@ -421,114 +432,158 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
     return Consumer(
       builder: (context, ref, _) {
         final isCurrent = ref.watch(isCurrentMediaProvider('discover:$key'));
-        return Card(
-              child: InkWell(
-                onTap: isLoading
-                    ? null
-                    : isCurrent
-                    ? widget.onNavigateToPlayer
-                    : () => _playTrack(track),
-                child: Padding(
-                  padding: const EdgeInsets.all(8),
-                  child: Row(
-                    children: [
-                      _artwork(track, theme),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              track.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.titleMedium?.copyWith(
-                                fontSize: 15,
-                                color: isCurrent ? primary : null,
-                                fontWeight: isCurrent
-                                    ? FontWeight.bold
-                                    : FontWeight.w500,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              track.artist,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.bodySmall,
-                            ),
-                          ],
+        // Its own Material: the ink would otherwise be painted under the
+        // screen's background wash.
+        return Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            onTap: isLoading
+                ? null
+                : isCurrent
+                ? widget.onNavigateToPlayer
+                : () => _playTrack(track),
+            child: Padding(
+              // The trailing icons sit 10 dp inside their 44 dp targets, so 6
+              // puts them 16 dp from the edge.
+              padding: const EdgeInsets.fromLTRB(16, 8, 6, 8),
+              child: Row(
+                children: [
+                  _artwork(track, theme),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          track.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontSize: 15,
+                            color: isCurrent ? primary : null,
+                            fontWeight: isCurrent
+                                ? FontWeight.bold
+                                : FontWeight.w500,
+                          ),
                         ),
-                      ),
-                      SizedBox(
-                        width: 44,
-                        height: 44,
-                        child: Center(
-                          child: isLoading
-                              ? const SizedBox(
-                                  width: 22,
-                                  height: 22,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : isCurrent
-                              ? NowPlayingIndicator(color: primary, size: 20)
-                              : IconButton(
-                                  icon: Icon(
-                                    Icons.play_circle_fill,
-                                    color: primary,
-                                    size: 34,
-                                  ),
-                                  onPressed: () => _playTrack(track),
-                                ),
+                        const SizedBox(height: 2),
+                        Text(
+                          track.artist,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall,
                         ),
-                      ),
-                      SizedBox(
-                        width: 44,
-                        height: 44,
-                        child: Center(
-                          child: progress != null
-                              ? CircularProgressIndicator(
-                                  value: progress > 0 ? progress : null,
-                                  strokeWidth: 3,
-                                )
-                              : isDownloaded
-                              ? IconButton(
-                                  tooltip: 'Downloaded',
-                                  icon: const Icon(
-                                    Icons.download_done,
-                                    color: Colors.green,
-                                  ),
-                                  onPressed: () => _showSnack(
-                                    '${track.name} is already downloaded',
-                                  ),
-                                )
-                              : IconButton(
-                                  tooltip: 'Download',
-                                  icon: const Icon(Icons.download_outlined),
-                                  onPressed: () => _downloadTrack(track),
-                                ),
-                        ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
+                  SizedBox(
+                    width: 44,
+                    height: 44,
+                    child: Center(
+                      child: isLoading
+                          ? _cancelButton(
+                              tooltip: 'Cancel',
+                              size: 26,
+                              progress: const CircularProgressIndicator(
+                                strokeWidth: 2,
+                              ),
+                              onPressed: _cancelLoad,
+                            )
+                          : isCurrent
+                          ? NowPlayingIndicator(color: primary, size: 20)
+                          : IconButton(
+                              icon: const Icon(
+                                Icons.play_arrow_rounded,
+                                size: 28,
+                              ),
+                              onPressed: () => _playTrack(track),
+                            ),
+                    ),
+                  ),
+                  SizedBox(
+                    width: 44,
+                    height: 44,
+                    child: Center(
+                      child: progress != null
+                          ? _cancelButton(
+                              tooltip: 'Cancel download',
+                              size: 36,
+                              progress: CircularProgressIndicator(
+                                value: progress > 0 ? progress : null,
+                                strokeWidth: 3,
+                              ),
+                              onPressed: () => _cancelDownload(track),
+                            )
+                          : isDownloaded
+                          ? IconButton(
+                              tooltip: 'Downloaded',
+                              icon: const Icon(
+                                Icons.download_done,
+                                color: Colors.green,
+                              ),
+                              onPressed: () => _showSnack(
+                                '${track.name} is already downloaded',
+                              ),
+                            )
+                          : IconButton(
+                              tooltip: 'Download',
+                              icon: const Icon(Icons.download_outlined),
+                              onPressed: () => _downloadTrack(track),
+                            ),
+                    ),
+                  ),
+                ],
               ),
-            )
-            .animate()
-            .fadeIn(duration: 250.ms, delay: (index.clamp(0, 12) * 35).ms)
-            .slideX(begin: 0.06, curve: Curves.easeOut);
+            ),
+          ),
+        );
       },
+    );
+  }
+
+  /// A progress ring with a close mark in it; tapping it cancels.
+  Widget _cancelButton({
+    required String tooltip,
+    required double size,
+    required Widget progress,
+    required VoidCallback onPressed,
+  }) {
+    return IconButton(
+      tooltip: tooltip,
+      padding: EdgeInsets.zero,
+      iconSize: size,
+      onPressed: onPressed,
+      icon: SizedBox(
+        width: size,
+        height: size,
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Positioned.fill(child: progress),
+            const Icon(Icons.close, size: 16),
+          ],
+        ),
+      ),
     );
   }
 
   Widget _artwork(DiscoveredTrack track, ThemeData theme) {
     return ClipRRect(
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(AppTheme.thumbnailRadius),
       child: DiscoverArtwork(track: track, size: 56),
     );
   }
+}
+
+/// One tap on a song, until it plays, fails or is cancelled.
+class _PlayAttempt {
+  _PlayAttempt(this.key);
+
+  final String key;
+  bool cancelled = false;
+
+  /// The stream's id, once the player has been asked to play it.
+  String? streamId;
 }
 
 /// A Discover track's artwork: the URL it came with, otherwise a cover looked
