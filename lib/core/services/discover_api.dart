@@ -218,8 +218,12 @@ class DiscoverApi {
 
   /// A downloadable audio link for [videoId]. The audio service converts
   /// some videos on demand, so this asks again while it reports
-  /// "processing" — four attempts, two seconds apart.
-  Future<String> resolveAudioLink(String videoId) async {
+  /// "processing" — four attempts, two seconds apart, and no more once the
+  /// caller has [cancelled].
+  Future<String> resolveAudioLink(
+    String videoId, {
+    bool Function()? cancelled,
+  }) async {
     if (!_videoIdPattern.hasMatch(videoId)) {
       throw const DiscoverException('No matching YouTube video was found.');
     }
@@ -257,6 +261,7 @@ class DiscoverApi {
       }
       if (attempt < attempts - 1) {
         await Future<void>.delayed(_retryDelay);
+        if (cancelled?.call() ?? false) break;
       }
     }
     throw const DiscoverException(
