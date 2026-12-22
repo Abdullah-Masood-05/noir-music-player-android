@@ -14,4 +14,4 @@ This build exists only to show Noir Player in **OnePlus / OPPO Live Alerts** (th
 - OnePlus can change its allowlist at any time, so the pill may stop appearing after a system update. OxygenOS 16 shows any music player as a Live Alert, so this build isn't needed there.
 - It doesn't receive in-place updates from the normal Noir Player releases.
 
-**This build:** Noir Player {version} with a test of two changes. **Cancel in Discover**: tap the X inside the spinner to cancel a song that is loading or downloading. **A calmer look**: a taller search bar shared by Discover and the Library, flat Discover rows, smaller corners, and no glows or list entrance animations. It updates the previous Noir Player Live build in place — same package name and signing key.
+**This build:** Noir Player {version} with a restyled **search bar** in Discover and the Library that matches the Settings cards (red when you type in it), and the red play button back in Discover. Also has cancel for loading songs and downloads in Discover. It updates the previous Noir Player Live build in place — same package name and signing key.
