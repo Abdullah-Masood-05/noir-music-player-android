@@ -8,6 +8,7 @@ import 'package:just_audio/just_audio.dart' show LoopMode;
 import '../../core/state/lyrics.dart';
 import '../../core/state/playback.dart';
 import '../../core/state/settings.dart';
+import '../../core/theme/app_theme.dart';
 import '../../widgets/lyrics_panel.dart';
 import '../../widgets/seek_button.dart';
 import '../../widgets/song_artwork.dart';
@@ -86,9 +87,8 @@ class PlayerScreen extends ConsumerWidget {
                     : Center(
                         key: const ValueKey('artwork'),
                         child: SingleChildScrollView(
-                          // Room above the artwork for its glow: the scroll
-                          // view clips at its edges, which cut the glow off
-                          // in a hard line along the top of the cover.
+                          // Room above the artwork for its shadow: the scroll
+                          // view clips at its edges.
                           padding: const EdgeInsets.fromLTRB(24, 40, 24, 8),
                           child: Column(
                             mainAxisAlignment: MainAxisAlignment.center,
@@ -388,8 +388,8 @@ class _RepeatButton extends ConsumerWidget {
   }
 }
 
-/// Album art with a soft glow, cross-fading between songs, gently scaling and
-/// glowing while playing.
+/// Album art with a soft shadow, cross-fading between songs and gently
+/// scaling while playing.
 class _Artwork extends ConsumerWidget {
   const _Artwork({super.key, required this.size, required this.mediaItem});
 
@@ -399,36 +399,27 @@ class _Artwork extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
-    final primary = theme.colorScheme.primary;
     final playing = ref.watch(isPlayingProvider);
+    final radius = BorderRadius.circular(AppTheme.artworkRadius);
 
     return AnimatedScale(
           scale: playing ? 1.0 : 0.93,
           duration: const Duration(milliseconds: 450),
           curve: Curves.easeOutCubic,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 450),
+          child: Container(
             width: size,
             height: size,
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(24),
+              borderRadius: radius,
               boxShadow: [
                 BoxShadow(
                   color: Colors.black.withValues(alpha: 0.45),
                   blurRadius: 28,
                   offset: const Offset(0, 14),
                 ),
-                BoxShadow(
-                  color: primary.withValues(alpha: playing ? 0.35 : 0.0),
-                  blurRadius: 40,
-                  spreadRadius: 2,
-                ),
               ],
             ),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(24),
-              child: _image(theme),
-            ),
+            child: ClipRRect(borderRadius: radius, child: _image(theme)),
           ),
         )
         .animate()
@@ -493,13 +484,6 @@ class _PlayPauseButton extends StatelessWidget {
           decoration: BoxDecoration(
             color: color,
             shape: BoxShape.circle,
-            boxShadow: [
-              BoxShadow(
-                color: color.withValues(alpha: 0.45),
-                blurRadius: 18,
-                offset: const Offset(0, 6),
-              ),
-            ],
           ),
           child: AnimatedSwitcher(
             duration: const Duration(milliseconds: 220),

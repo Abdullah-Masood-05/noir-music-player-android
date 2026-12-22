@@ -138,6 +138,9 @@ class AudioPlayerHandler extends BaseAudioHandler {
   /// True once the player's playlist was built from [_model].
   bool _sourcesLoaded = false;
 
+  /// Counts the [playStream] calls that reached the player.
+  int _streamRequests = 0;
+
   /// Songs handed to [setQueue], played by [playSongAt].
   List<dynamic> _pendingSongs = const [];
   String? _pendingLabel;
@@ -499,6 +502,10 @@ class AudioPlayerHandler extends BaseAudioHandler {
   ///
   /// With the Spotify-style queue on, the stream replaces the context but the
   /// songs queued by hand stay and play after it.
+  ///
+  /// When [cancelled] turns true while the stream loads, it isn't played: if
+  /// nothing was touched yet the song before stays, otherwise the stream is
+  /// cleared like a failed one.
   Future<void> playStream({
     required String id,
     required String url,
@@ -507,9 +514,22 @@ class AudioPlayerHandler extends BaseAudioHandler {
     String? artUri,
     String? videoId,
     AudioSource Function(MediaItem item)? source,
+    bool Function()? cancelled,
   }) async {
+    bool stopped() => cancelled?.call() ?? false;
+    // Set once this call starts changing what's loaded.
+    var request = 0;
+    Future<bool> abandoned() async {
+      if (!stopped()) return false;
+      // A newer stream owns the player now.
+      if (request == _streamRequests) await _clearStream(id);
+      return true;
+    }
+
     if (_queueMode) {
-      await _enqueue(() async {
+      Future<void> load() => _enqueue(() async {
+        if (stopped()) return;
+        request = ++_streamRequests;
         final entry = _model.startContext([
           QueueSong(
             id: id,
@@ -528,8 +548,16 @@ class AudioPlayerHandler extends BaseAudioHandler {
               source?.call(item) ?? AudioSource.uri(Uri.parse(url), tag: item),
         );
       });
+      try {
+        await load();
+      } catch (_) {
+        if (await abandoned()) return;
+        rethrow;
+      }
+      if (request == 0 || await abandoned()) return;
       _playIntent = true;
       await _reclaimFocusIfLost();
+      if (await abandoned()) return;
       unawaited(
         _player.play().catchError((Object e) {
           if (kDebugMode) debugPrint('Discover playback stopped: $e');
@@ -537,6 +565,8 @@ class AudioPlayerHandler extends BaseAudioHandler {
       );
       return;
     }
+    if (stopped()) return;
+    request = ++_streamRequests;
     final item = MediaItem(
       id: id,
       title: title,
@@ -551,14 +581,21 @@ class AudioPlayerHandler extends BaseAudioHandler {
     _sourceMatchesQueue = false;
     queue.add([item]);
     mediaItem.add(item);
-    await _player.setAudioSources(
-      [source?.call(item) ?? AudioSource.uri(Uri.parse(url), tag: item)],
-      initialIndex: 0,
-      initialPosition: Duration.zero,
-    );
+    try {
+      await _player.setAudioSources(
+        [source?.call(item) ?? AudioSource.uri(Uri.parse(url), tag: item)],
+        initialIndex: 0,
+        initialPosition: Duration.zero,
+      );
+    } catch (_) {
+      if (await abandoned()) return;
+      rethrow;
+    }
+    if (await abandoned()) return;
     _initEqualizer();
     _playIntent = true;
     await _reclaimFocusIfLost();
+    if (await abandoned()) return;
     // play() only completes when playback stops, so waiting for it kept
     // Discover's loading spinner going for the whole song. The song is
     // loaded by now; loading errors were thrown above.
@@ -635,11 +672,26 @@ class AudioPlayerHandler extends BaseAudioHandler {
   /// After the Discover stream [id] failed to load: stop, and clear it from
   /// the mini player, notification and queue rather than leave it showing as
   /// the song playing. Nothing happens if another song has started since.
+  /// Also used when the user cancels a stream that is still loading.
   Future<void> clearFailedStream(String id) async {
     if (mediaItem.value?.id != id) return;
+    await _clearStream(id);
+  }
+
+  /// [clearFailedStream], also for a stream whose item is already cleared but
+  /// whose source may still be loaded.
+  Future<void> _clearStream(String id) async {
+    final request = _streamRequests;
+    // Another song, or a newer stream (even of the same song), has taken over.
+    bool takenOver() =>
+        request != _streamRequests ||
+        (mediaItem.value != null && mediaItem.value!.id != id);
+    if (takenOver()) return;
     _playIntent = false;
+    // Gone from the mini player at once; stopping can take a moment.
+    mediaItem.add(null);
     await _player.stop();
-    if (mediaItem.value?.id != id) return;
+    if (takenOver()) return;
     mediaItem.add(null);
     queue.add(const []);
     _songs = [];

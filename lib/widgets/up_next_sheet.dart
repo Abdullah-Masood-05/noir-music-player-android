@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/services/audio_handler.dart' show UpNext;
 import '../core/state/playback.dart';
+import '../core/theme/app_theme.dart';
 import 'now_playing_indicator.dart';
 import 'queue_actions.dart';
 import 'queue_sheet.dart';
@@ -116,11 +117,16 @@ class _UpNextSheetState extends ConsumerState<_UpNextSheet> {
           selected: isCurrent,
           selectedTileColor: theme.colorScheme.primary.withValues(alpha: 0.08),
           leading: songId == null
-              ? SizedBox(width: 44, height: 44, child: placeholder)
+              ? ClipRRect(
+                  borderRadius: BorderRadius.circular(
+                    AppTheme.thumbnailRadius,
+                  ),
+                  child: SizedBox(width: 44, height: 44, child: placeholder),
+                )
               : SongArtwork(
                   id: songId,
                   size: 44,
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(AppTheme.thumbnailRadius),
                   placeholder: placeholder,
                 ),
           title: Text(

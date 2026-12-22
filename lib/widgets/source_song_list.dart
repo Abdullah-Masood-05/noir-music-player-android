@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:on_audio_query/on_audio_query.dart';
 
 import '../core/state/playback.dart';
+import '../core/theme/app_theme.dart';
 import 'queue_actions.dart';
 import 'song_artwork.dart';
 
@@ -59,7 +60,7 @@ class SourceSongList extends ConsumerWidget {
                 leading: SongArtwork(
                   id: song.id,
                   size: 50,
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(AppTheme.thumbnailRadius),
                   placeholder: const Icon(Icons.music_note),
                 ),
                 title: Text(

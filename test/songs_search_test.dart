@@ -55,14 +55,14 @@ void main() {
     await tester.pump();
 
     expect(find.text('aashiyan'), findsOneWidget);
-    expect(find.byIcon(Icons.clear), findsOneWidget);
+    expect(find.byIcon(Icons.close_rounded), findsOneWidget);
 
-    await tester.tap(find.byIcon(Icons.clear));
+    await tester.tap(find.byIcon(Icons.close_rounded));
     await tester.pump();
 
     expect(tester.widget<TextField>(field).controller!.text, isEmpty);
     expect(find.text('aashiyan'), findsNothing);
-    expect(find.byIcon(Icons.clear), findsNothing);
+    expect(find.byIcon(Icons.close_rounded), findsNothing);
   });
 
   testWidgets('the header counts the songs listed and follows the search', (

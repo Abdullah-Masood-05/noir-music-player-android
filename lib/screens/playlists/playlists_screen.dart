@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/models/playlist_model.dart';
@@ -42,15 +41,12 @@ class PlaylistsScreen extends ConsumerWidget {
           itemBuilder: (context, index) {
             final playlist = playlists[index];
             return _PlaylistCard(
-                  playlist: playlist,
-                  onTap: () => _openPlaylist(context, playlist),
-                  onDelete: playlist.isFavourite
-                      ? null
-                      : () => _confirmDelete(context, service, playlist),
-                )
-                .animate()
-                .fadeIn(duration: 300.ms, delay: (index * 60).ms)
-                .scaleXY(begin: 0.92, curve: Curves.easeOut);
+              playlist: playlist,
+              onTap: () => _openPlaylist(context, playlist),
+              onDelete: playlist.isFavourite
+                  ? null
+                  : () => _confirmDelete(context, service, playlist),
+            );
           },
         ),
       ),
@@ -177,6 +173,9 @@ class _PlaylistCard extends StatelessWidget {
 
     return Card(
       margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppTheme.artworkRadius),
+      ),
       child: InkWell(
         onTap: onTap,
         onLongPress: onDelete,
@@ -187,16 +186,7 @@ class _PlaylistCard extends StatelessWidget {
               child: Stack(
                 children: [
                   Container(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                        colors: [
-                          primary.withValues(alpha: 0.30),
-                          primary.withValues(alpha: 0.08),
-                        ],
-                      ),
-                    ),
+                    color: primary.withValues(alpha: 0.12),
                     child: Center(
                       child: Icon(
                         playlist.isFavourite

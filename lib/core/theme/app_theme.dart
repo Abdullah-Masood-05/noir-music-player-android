@@ -7,6 +7,13 @@ class AppTheme {
   static const Color darkSurface = Color(0xFF1E1E1E);
   static const Color lightBackground = Color(0xFFFAFAFA);
 
+  // Corner radii for artwork. Grouped cards and sheets set theirs below.
+  /// Song artwork thumbnails.
+  static const double thumbnailRadius = 8;
+
+  /// Large artwork and grid cards.
+  static const double artworkRadius = 12;
+
   /// Subtle red wash fading into the background, used at the top of every screen
   /// so they share the player's immersive look behind the transparent app bar.
   static BoxDecoration topFade(BuildContext context) {
