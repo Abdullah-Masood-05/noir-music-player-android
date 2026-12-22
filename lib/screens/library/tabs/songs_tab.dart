@@ -318,7 +318,7 @@ class _SongsTabState extends ConsumerState<SongsTab>
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           child: AppSearchField(
             controller: _searchController,
-            hintText: 'Search songs or artists...',
+            hintText: 'Search songs or artists',
             onChanged: _setSearch,
             onClear: () => _setSearch(''),
           ),

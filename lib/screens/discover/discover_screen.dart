@@ -361,7 +361,7 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
       child: AppSearchField(
         controller: _searchController,
-        hintText: 'Search songs, artists…',
+        hintText: 'Search songs or artists',
         textInputAction: TextInputAction.search,
         onSubmitted: _searchSongs,
         onChanged: (_) => setState(() {}),
