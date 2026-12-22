@@ -361,7 +361,7 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
       child: AppSearchField(
         controller: _searchController,
-        hintText: 'Search songs, artists…',
+        hintText: 'Search songs or artists',
         textInputAction: TextInputAction.search,
         onSubmitted: _searchSongs,
         onChanged: (_) => setState(() {}),
@@ -492,9 +492,10 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
                           : isCurrent
                           ? NowPlayingIndicator(color: primary, size: 20)
                           : IconButton(
-                              icon: const Icon(
-                                Icons.play_arrow_rounded,
-                                size: 28,
+                              icon: Icon(
+                                Icons.play_circle_fill,
+                                color: primary,
+                                size: 34,
                               ),
                               onPressed: () => _playTrack(track),
                             ),

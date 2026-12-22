@@ -27,7 +27,7 @@ void main() {
               width: 328,
               child: AppSearchField(
                 controller: controller,
-                hintText: 'Search songs or artists...',
+                hintText: 'Search songs or artists',
                 onClear: onClear,
               ),
             ),
@@ -63,6 +63,28 @@ void main() {
     expect(text.bottom, lessThanOrEqualTo(field.bottom));
   });
 
+  testWidgets('focus turns the border primary without a height change', (
+    tester,
+  ) async {
+    final controller = TextEditingController();
+    addTearDown(controller.dispose);
+    await pumpField(tester, controller);
+    final height = tester.getSize(find.byType(AppSearchField)).height;
+
+    await tester.tap(find.byType(TextField));
+    await tester.pumpAndSettle();
+
+    final decorator = tester.widget<InputDecorator>(
+      find.byType(InputDecorator),
+    );
+    expect(decorator.isFocused, isTrue);
+    expect(
+      decorator.decoration.focusedBorder!.borderSide.color,
+      AppTheme.darkTheme.colorScheme.primary,
+    );
+    expect(tester.getSize(find.byType(AppSearchField)).height, height);
+  });
+
   testWidgets('clear empties the field and tells the screen', (tester) async {
     final controller = TextEditingController();
     addTearDown(controller.dispose);
@@ -73,7 +95,7 @@ void main() {
     await tester.enterText(find.byType(TextField), 'kesariya');
     await tester.pump();
     final clear = find.byTooltip('Clear search');
-    final target = tester.getSize(find.widgetWithIcon(IconButton, Icons.clear));
+    final target = tester.getSize(find.widgetWithIcon(IconButton, Icons.close_rounded));
     expect(target.width, greaterThanOrEqualTo(48));
     expect(target.height, greaterThanOrEqualTo(48));
 
