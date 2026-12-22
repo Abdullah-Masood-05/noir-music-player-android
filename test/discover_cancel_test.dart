@@ -434,18 +434,16 @@ void main() {
           ),
         ),
       );
-      // The list loads, then each card slides in: a delay, then the frames
-      // of the animation. Until it ends the row is partly off screen.
-      for (var i = 0; i < 4; i++) {
-        await tester.pump(const Duration(seconds: 1));
-      }
+      // The list loads.
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 1));
     }
 
     testWidgets('a cancelled load shows nothing and can start again', (
       tester,
     ) async {
       await open(tester);
-      final play = find.byIcon(Icons.play_circle_fill);
+      final play = find.byIcon(Icons.play_arrow_rounded);
 
       await tester.tap(play);
       await tester.pump();

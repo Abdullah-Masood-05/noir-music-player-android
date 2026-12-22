@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:just_audio/just_audio.dart'
     show PlayerException, PlayerInterruptedException;
@@ -17,6 +16,7 @@ import '../../core/state/library.dart';
 import '../../core/state/playback.dart';
 import '../../core/state/settings.dart';
 import '../../core/theme/app_theme.dart';
+import '../../widgets/app_search_field.dart';
 import '../../widgets/now_playing_indicator.dart';
 import '../../widgets/song_artwork.dart';
 
@@ -347,7 +347,7 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
           child: Column(
             children: [
               const SizedBox(height: kToolbarHeight),
-              _searchBar(theme),
+              _searchBar(),
               Expanded(child: _content(theme)),
             ],
           ),
@@ -356,34 +356,16 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
     );
   }
 
-  Widget _searchBar(ThemeData theme) {
+  Widget _searchBar() {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-      child: TextField(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+      child: AppSearchField(
         controller: _searchController,
+        hintText: 'Search songs, artists…',
         textInputAction: TextInputAction.search,
         onSubmitted: _searchSongs,
         onChanged: (_) => setState(() {}),
-        decoration: InputDecoration(
-          hintText: 'Search songs, artists…',
-          prefixIcon: const Icon(Icons.search),
-          suffixIcon: _searchController.text.isNotEmpty
-              ? IconButton(
-                  icon: const Icon(Icons.clear),
-                  onPressed: () {
-                    _searchController.clear();
-                    _loadTrending();
-                  },
-                )
-              : null,
-          filled: true,
-          fillColor: theme.colorScheme.surface,
-          contentPadding: const EdgeInsets.symmetric(vertical: 0),
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(28),
-            borderSide: BorderSide.none,
-          ),
-        ),
+        onClear: _loadTrending,
       ),
     );
   }
@@ -413,12 +395,12 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
     }
 
     return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(8, 4, 8, 88),
+      padding: const EdgeInsets.only(top: 4, bottom: 88),
       itemCount: _tracks.length + 1,
       itemBuilder: (context, i) {
         if (i == 0) {
           return Padding(
-            padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
             child: Row(
               children: [
                 Icon(
@@ -435,13 +417,12 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
             ),
           );
         }
-        final index = i - 1;
-        return _trackCard(_tracks[index], index, theme);
+        return _trackRow(_tracks[i - 1], theme);
       },
     );
   }
 
-  Widget _trackCard(DiscoveredTrack track, int index, ThemeData theme) {
+  Widget _trackRow(DiscoveredTrack track, ThemeData theme) {
     final key = _keyFor(track);
     final isLoading = _loading?.key == key;
     final progress = _downloadProgress[key];
@@ -451,110 +432,111 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
     return Consumer(
       builder: (context, ref, _) {
         final isCurrent = ref.watch(isCurrentMediaProvider('discover:$key'));
-        return Card(
-              child: InkWell(
-                onTap: isLoading
-                    ? null
-                    : isCurrent
-                    ? widget.onNavigateToPlayer
-                    : () => _playTrack(track),
-                child: Padding(
-                  padding: const EdgeInsets.all(8),
-                  child: Row(
-                    children: [
-                      _artwork(track, theme),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              track.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.titleMedium?.copyWith(
-                                fontSize: 15,
-                                color: isCurrent ? primary : null,
-                                fontWeight: isCurrent
-                                    ? FontWeight.bold
-                                    : FontWeight.w500,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              track.artist,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.bodySmall,
-                            ),
-                          ],
+        // Its own Material: the ink would otherwise be painted under the
+        // screen's background wash.
+        return Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            onTap: isLoading
+                ? null
+                : isCurrent
+                ? widget.onNavigateToPlayer
+                : () => _playTrack(track),
+            child: Padding(
+              // The trailing icons sit 10 dp inside their 44 dp targets, so 6
+              // puts them 16 dp from the edge.
+              padding: const EdgeInsets.fromLTRB(16, 8, 6, 8),
+              child: Row(
+                children: [
+                  _artwork(track, theme),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          track.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontSize: 15,
+                            color: isCurrent ? primary : null,
+                            fontWeight: isCurrent
+                                ? FontWeight.bold
+                                : FontWeight.w500,
+                          ),
                         ),
-                      ),
-                      SizedBox(
-                        width: 44,
-                        height: 44,
-                        child: Center(
-                          child: isLoading
-                              ? _cancelButton(
-                                  tooltip: 'Cancel',
-                                  size: 26,
-                                  progress: const CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                  onPressed: _cancelLoad,
-                                )
-                              : isCurrent
-                              ? NowPlayingIndicator(color: primary, size: 20)
-                              : IconButton(
-                                  icon: Icon(
-                                    Icons.play_circle_fill,
-                                    color: primary,
-                                    size: 34,
-                                  ),
-                                  onPressed: () => _playTrack(track),
-                                ),
+                        const SizedBox(height: 2),
+                        Text(
+                          track.artist,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall,
                         ),
-                      ),
-                      SizedBox(
-                        width: 44,
-                        height: 44,
-                        child: Center(
-                          child: progress != null
-                              ? _cancelButton(
-                                  tooltip: 'Cancel download',
-                                  size: 36,
-                                  progress: CircularProgressIndicator(
-                                    value: progress > 0 ? progress : null,
-                                    strokeWidth: 3,
-                                  ),
-                                  onPressed: () => _cancelDownload(track),
-                                )
-                              : isDownloaded
-                              ? IconButton(
-                                  tooltip: 'Downloaded',
-                                  icon: const Icon(
-                                    Icons.download_done,
-                                    color: Colors.green,
-                                  ),
-                                  onPressed: () => _showSnack(
-                                    '${track.name} is already downloaded',
-                                  ),
-                                )
-                              : IconButton(
-                                  tooltip: 'Download',
-                                  icon: const Icon(Icons.download_outlined),
-                                  onPressed: () => _downloadTrack(track),
-                                ),
-                        ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
+                  SizedBox(
+                    width: 44,
+                    height: 44,
+                    child: Center(
+                      child: isLoading
+                          ? _cancelButton(
+                              tooltip: 'Cancel',
+                              size: 26,
+                              progress: const CircularProgressIndicator(
+                                strokeWidth: 2,
+                              ),
+                              onPressed: _cancelLoad,
+                            )
+                          : isCurrent
+                          ? NowPlayingIndicator(color: primary, size: 20)
+                          : IconButton(
+                              icon: const Icon(
+                                Icons.play_arrow_rounded,
+                                size: 28,
+                              ),
+                              onPressed: () => _playTrack(track),
+                            ),
+                    ),
+                  ),
+                  SizedBox(
+                    width: 44,
+                    height: 44,
+                    child: Center(
+                      child: progress != null
+                          ? _cancelButton(
+                              tooltip: 'Cancel download',
+                              size: 36,
+                              progress: CircularProgressIndicator(
+                                value: progress > 0 ? progress : null,
+                                strokeWidth: 3,
+                              ),
+                              onPressed: () => _cancelDownload(track),
+                            )
+                          : isDownloaded
+                          ? IconButton(
+                              tooltip: 'Downloaded',
+                              icon: const Icon(
+                                Icons.download_done,
+                                color: Colors.green,
+                              ),
+                              onPressed: () => _showSnack(
+                                '${track.name} is already downloaded',
+                              ),
+                            )
+                          : IconButton(
+                              tooltip: 'Download',
+                              icon: const Icon(Icons.download_outlined),
+                              onPressed: () => _downloadTrack(track),
+                            ),
+                    ),
+                  ),
+                ],
               ),
-            )
-            .animate()
-            .fadeIn(duration: 250.ms, delay: (index.clamp(0, 12) * 35).ms)
-            .slideX(begin: 0.06, curve: Curves.easeOut);
+            ),
+          ),
+        );
       },
     );
   }
@@ -587,7 +569,7 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
 
   Widget _artwork(DiscoveredTrack track, ThemeData theme) {
     return ClipRRect(
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(AppTheme.thumbnailRadius),
       child: DiscoverArtwork(track: track, size: 56),
     );
   }

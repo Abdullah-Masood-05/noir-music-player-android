@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/services/audio_handler.dart' show AudioPlayerHandler;
 import '../core/services/play_queue.dart';
 import '../core/state/playback.dart';
+import '../core/theme/app_theme.dart';
 import 'now_playing_indicator.dart';
 import 'song_artwork.dart';
 
@@ -266,11 +267,22 @@ class _QueueSheetState extends ConsumerState<QueueSheet> {
                   onChanged: (_) => _toggle(entry.uid),
                 ),
               songId == null
-                  ? SizedBox(width: 44, height: 44, child: placeholder)
+                  ? ClipRRect(
+                      borderRadius: BorderRadius.circular(
+                        AppTheme.thumbnailRadius,
+                      ),
+                      child: SizedBox(
+                        width: 44,
+                        height: 44,
+                        child: placeholder,
+                      ),
+                    )
                   : SongArtwork(
                       id: songId,
                       size: 44,
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: BorderRadius.circular(
+                        AppTheme.thumbnailRadius,
+                      ),
                       placeholder: placeholder,
                     ),
               const SizedBox(width: 14),

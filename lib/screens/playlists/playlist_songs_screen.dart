@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/models/playlist_model.dart';
@@ -166,7 +165,7 @@ class PlaylistSongsScreen extends ConsumerWidget {
           leading: SongArtwork(
             id: song.id,
             size: 50,
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(AppTheme.thumbnailRadius),
             placeholder: Container(
               color: theme.colorScheme.primary.withValues(alpha: 0.12),
               child: Icon(Icons.music_note, color: theme.colorScheme.primary),
@@ -203,7 +202,7 @@ class PlaylistSongsScreen extends ConsumerWidget {
           ),
         );
         // Swipe right to add the song to the end of the queue.
-        final row = queueOn
+        return queueOn
             ? Dismissible(
                 key: ValueKey('queue-${song.id}'),
                 direction: DismissDirection.startToEnd,
@@ -229,10 +228,6 @@ class PlaylistSongsScreen extends ConsumerWidget {
                 child: tile,
               )
             : tile;
-        return row.animate().fadeIn(
-          duration: 250.ms,
-          delay: (index.clamp(0, 10) * 40).ms,
-        );
       },
     );
   }

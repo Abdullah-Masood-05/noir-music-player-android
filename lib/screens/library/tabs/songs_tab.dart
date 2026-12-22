@@ -8,6 +8,8 @@ import '../../../core/state/library.dart';
 import '../../../core/state/playback.dart';
 import '../../../core/state/playlists.dart';
 import '../../../core/state/settings.dart';
+import '../../../core/theme/app_theme.dart';
+import '../../../widgets/app_search_field.dart';
 import '../../../widgets/now_playing_indicator.dart';
 import '../../../widgets/queue_actions.dart';
 import '../../../widgets/song_artwork.dart';
@@ -70,10 +72,6 @@ class _SongsTabState extends ConsumerState<SongsTab>
     }
     return _allGrouped;
   }
-
-  /// Rows above this index fade in when first built; rows further down appear
-  /// straight away so fast scrolling doesn't start an animation per row.
-  static const _animatedRows = 15;
 
   // Keep the tab alive so switching tabs doesn't dispose it.
   @override
@@ -307,7 +305,6 @@ class _SongsTabState extends ConsumerState<SongsTab>
   Widget build(BuildContext context) {
     super.build(context); // required by AutomaticKeepAliveClientMixin
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
 
     final access = ref.watch(libraryAccessProvider).value;
     final songsAsync = widget.musicFolderOnly
@@ -318,55 +315,12 @@ class _SongsTabState extends ConsumerState<SongsTab>
       children: [
         // Search bar
         Padding(
-          padding: const EdgeInsets.all(12.0),
-          child: Container(
-            decoration: BoxDecoration(
-              color: isDark ? Colors.grey[850] : Colors.grey[100],
-              borderRadius: BorderRadius.circular(16),
-              boxShadow: [
-                BoxShadow(
-                  color: isDark
-                      ? Colors.black.withValues(alpha: 0.2)
-                      : Colors.grey.withValues(alpha: 0.1),
-                  blurRadius: 8,
-                  offset: const Offset(0, 2),
-                ),
-              ],
-            ),
-            child: TextField(
-              controller: _searchController,
-              style: TextStyle(color: theme.textTheme.bodyLarge?.color),
-              decoration: InputDecoration(
-                hintText: 'Search songs or artists...',
-                hintStyle: TextStyle(
-                  color: theme.textTheme.bodyMedium?.color?.withValues(
-                    alpha: 0.5,
-                  ),
-                ),
-                prefixIcon: Icon(
-                  Icons.search,
-                  color: theme.iconTheme.color?.withValues(alpha: 0.7),
-                ),
-                suffixIcon: _searchText.isNotEmpty
-                    ? IconButton(
-                        icon: Icon(
-                          Icons.clear,
-                          color: theme.iconTheme.color?.withValues(alpha: 0.7),
-                        ),
-                        onPressed: () {
-                          _searchController.clear();
-                          _setSearch('');
-                        },
-                      )
-                    : null,
-                border: InputBorder.none,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 14,
-                ),
-              ),
-              onChanged: _setSearch,
-            ),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          child: AppSearchField(
+            controller: _searchController,
+            hintText: 'Search songs or artists...',
+            onChanged: _setSearch,
+            onClear: () => _setSearch(''),
           ),
         ),
 
@@ -479,7 +433,6 @@ class _SongsTabState extends ConsumerState<SongsTab>
                     key: ValueKey(song.id),
                     song: song,
                     number: entry is _SongEntry ? entry.number : null,
-                    animationIndex: index < _animatedRows ? index : null,
                     // Queue the whole tab, not just the search results.
                     onTap: () => _play(queue, song),
                     onAddToPlaylist: () => _addSongToPlaylist(song),
@@ -584,7 +537,6 @@ class _SongTile extends ConsumerWidget {
   const _SongTile({
     super.key,
     required this.song,
-    required this.animationIndex,
     required this.onTap,
     required this.onAddToPlaylist,
     required this.onPlayNext,
@@ -598,8 +550,6 @@ class _SongTile extends ConsumerWidget {
   /// Row number shown on the left (Music tab), or null for none.
   final int? number;
 
-  /// Position used to stagger the fade-in, or null for no animation.
-  final int? animationIndex;
   final VoidCallback onTap;
   final VoidCallback onAddToPlaylist;
   final VoidCallback onPlayNext;
@@ -656,7 +606,7 @@ class _SongTile extends ConsumerWidget {
                 width: 56,
                 height: 56,
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(AppTheme.thumbnailRadius),
                   boxShadow: [
                     BoxShadow(
                       color: isDark
@@ -670,7 +620,7 @@ class _SongTile extends ConsumerWidget {
                 child: SongArtwork(
                   id: song.id,
                   size: 56,
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(AppTheme.thumbnailRadius),
                   placeholder: Container(
                     color: theme.colorScheme.primary.withValues(alpha: 0.12),
                     child: Icon(
@@ -798,8 +748,7 @@ class _SongTile extends ConsumerWidget {
       ),
     );
 
-    final index = animationIndex;
-    final swipeable = swipeToQueue && queueOn
+    return swipeToQueue && queueOn
         ? Dismissible(
             key: ValueKey('queue-swipe-${song.id}'),
             direction: DismissDirection.startToEnd,
@@ -814,20 +763,6 @@ class _SongTile extends ConsumerWidget {
             child: row,
           )
         : row;
-    if (index == null) return swipeable;
-    return TweenAnimationBuilder<double>(
-      duration: Duration(milliseconds: 200 + index * 30),
-      tween: Tween(begin: 0.0, end: 1.0),
-      curve: Curves.easeOut,
-      builder: (context, value, child) => Opacity(
-        opacity: value,
-        child: Transform.translate(
-          offset: Offset(0, 20 * (1 - value)),
-          child: child,
-        ),
-      ),
-      child: swipeable,
-    );
   }
 }
 

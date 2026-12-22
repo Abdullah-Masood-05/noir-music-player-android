@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/state/playback.dart';
+import '../core/theme/app_theme.dart';
 import 'song_artwork.dart';
 
 /// Compact now-playing bar shown above the navigation bar. Tapping it opens the
@@ -101,7 +102,7 @@ class MiniPlayer extends ConsumerWidget {
           : SongArtwork(id: songId, size: 46, placeholder: placeholder);
     }
     return ClipRRect(
-      borderRadius: BorderRadius.circular(10),
+      borderRadius: BorderRadius.circular(AppTheme.thumbnailRadius),
       child: SizedBox(width: 46, height: 46, child: image),
     );
   }
