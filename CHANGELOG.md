@@ -3,6 +3,20 @@
 Release notes for Noir Player. Each `## [x.y.z] - Title` section becomes the
 notes of the matching GitHub release.
 
+## [2.5.3] - Cancel in Discover and a cleaner look
+
+### 🔎 Discover
+- **Cancel a song that's loading.** Tap the ✕ inside the spinner and the song won't start.
+- **Cancel a download.** Tap the ✕ inside the progress ring to stop it. The unfinished file is removed, and you can download the song again straight away.
+
+### 🎨 Cleaner look
+- **A new search bar** in Discover and the Library: taller, shaped like the Settings cards, and red while you type.
+- **Simpler lists.** Discover songs are flat rows like the Library's, and lists appear at once instead of sliding in.
+- **Less decoration.** No red glow around the artwork and play button, smaller corners on artwork and Library cards, and flat colours instead of gradients on placeholders, playlist cards and the side menu.
+
+### 📦 Installing
+- **2.5.3 updates over 2.5.2 in place.** Your playlists, queue and settings stay as they are.
+
 ## [2.5.2] - Synced lyrics
 
 ### 🎤 New: lyrics that follow the song
