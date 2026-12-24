@@ -183,6 +183,9 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
               : (item) => YouTubeStreamSource(
                   youtube,
                   _discoveryService.client,
+                  // For a link that dies while the song plays.
+                  refresh: () =>
+                      _discoveryService.refreshAudio(track, youtube.videoId),
                   tag: item,
                 ),
         );
