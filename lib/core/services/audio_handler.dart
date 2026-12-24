@@ -15,6 +15,7 @@ import '../models/playlist_model.dart';
 import 'media_controls.dart';
 import 'now_playing.dart';
 import 'play_queue.dart';
+import 'playback_recovery.dart';
 import '../state/settings.dart';
 
 /// Starts the audio service. The handler reads and updates settings through
@@ -108,6 +109,40 @@ class AudioPlayerHandler extends BaseAudioHandler {
   /// once focus comes back on its own. See [_reclaimFocusIfLost].
   bool _focusInterrupted = false;
 
+  // ---------------------------------------------------------------------------
+  // Recovery from player failures (see "Recovery" below)
+  // ---------------------------------------------------------------------------
+
+  /// Another app holds audio focus (not just ducking us): nothing is retried.
+  bool _focusElsewhere = false;
+
+  /// Something is loaded and not deliberately stopped or cleared, so the
+  /// media session must stay. See [publishedState].
+  bool _live = false;
+
+  /// The loaded source has loaded once, so a failure is recovery's job. While
+  /// a new one loads, errors belong to whoever asked for it.
+  bool _armed = false;
+
+  /// A reload is waiting or running.
+  bool _recovering = false;
+  bool _attempting = false;
+  Timer? _retryTimer;
+
+  /// Bumped whenever recovery is called off; a reload under way checks it
+  /// after every await.
+  int _recoveryGen = 0;
+  final RecoveryPolicy _policy = RecoveryPolicy();
+
+  /// Consecutive watchdog ticks with the player idle but playing.
+  int _idleTicks = 0;
+
+  /// The source last seen playing and how far it got.
+  IndexedAudioSource? _keptSource;
+  Duration _keptPosition = Duration.zero;
+
+  static const _kReloadTimeout = Duration(seconds: 30);
+
   static const _kLastSong = 'playback.lastSong';
 
   /// MediaItem extra holding a local song's file path, so the song that is
@@ -181,6 +216,13 @@ class AudioPlayerHandler extends BaseAudioHandler {
       if (_player.playing) _saveLastSong();
     });
 
+    // A fatal player error leaves just_audio idle but still "playing".
+    _player.errorStream.listen((e) {
+      debugPrint('❌ Player error ${e.code} at item ${e.index}: ${e.message}');
+      _onFailure();
+    });
+    Timer.periodic(const Duration(seconds: 1), (_) => _watch());
+
     // Drive the audio_service playback state (notification, lock screen,
     // system media controls) from just_audio's events.
     _player.playbackEventStream.listen(
@@ -250,7 +292,15 @@ class AudioPlayerHandler extends BaseAudioHandler {
   }
 
   void _broadcastState([PlaybackEvent? event]) {
-    final playing = _player.playing;
+    _trackPosition();
+    final shown = publishedState(
+      _player.processingState,
+      playing: _player.playing,
+      live: _live,
+      recovering: _recovering,
+      intent: _playIntent,
+    );
+    final playing = shown.playing;
     final settings = _settings;
     _shownSeekButtons = settings.seekButtonsInNotification;
     _shownSeekSeconds = settings.seekIntervalSeconds;
@@ -269,9 +319,9 @@ class AudioPlayerHandler extends BaseAudioHandler {
         controls: spec.controls,
         systemActions: spec.systemActions,
         androidCompactActionIndices: spec.compactIndices,
-        processingState: _mapState(_player.processingState),
+        processingState: shown.state,
         playing: playing,
-        updatePosition: _player.position,
+        updatePosition: _resumePosition,
         bufferedPosition: _player.bufferedPosition,
         speed: _player.speed,
         repeatMode: _repeatMode(),
@@ -462,7 +512,10 @@ class AudioPlayerHandler extends BaseAudioHandler {
     if (_songs.isEmpty || index < 0 || index >= _songs.length) return;
 
     try {
+      await _dropRecovery();
       if (!_sourceMatchesQueue) {
+        _live = true;
+        _armed = false;
         final children = _songs
             .map(
               (s) =>
@@ -474,6 +527,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
           initialIndex: index,
           initialPosition: Duration.zero,
         );
+        _armed = true;
         _sourceMatchesQueue = true;
         _initEqualizer();
       } else {
@@ -481,9 +535,13 @@ class AudioPlayerHandler extends BaseAudioHandler {
       }
       _playIntent = true;
       await _reclaimFocusIfLost();
-      await _player.play();
+      await _play();
     } catch (e) {
       debugPrint('❌ Error playing song at $index: $e');
+      // A missing or broken file: paused, with no retries.
+      if (!_armed && e is! PlayerInterruptedException) {
+        await _settleFailedLoad();
+      }
     }
   }
 
@@ -550,8 +608,10 @@ class AudioPlayerHandler extends BaseAudioHandler {
       });
       try {
         await load();
-      } catch (_) {
+      } catch (e) {
         if (await abandoned()) return;
+        // The caller retries or clears it; recovery stays out.
+        if (e is! PlayerInterruptedException) await _settleFailedLoad();
         rethrow;
       }
       if (request == 0 || await abandoned()) return;
@@ -559,7 +619,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
       await _reclaimFocusIfLost();
       if (await abandoned()) return;
       unawaited(
-        _player.play().catchError((Object e) {
+        _play().catchError((Object e) {
           if (kDebugMode) debugPrint('Discover playback stopped: $e');
         }),
       );
@@ -582,16 +642,23 @@ class AudioPlayerHandler extends BaseAudioHandler {
     queue.add([item]);
     mediaItem.add(item);
     try {
+      await _dropRecovery();
+      // A newer stream may have started while the reload was being stopped.
+      if (request != _streamRequests) return;
+      _live = true;
+      _armed = false;
       await _player.setAudioSources(
         [source?.call(item) ?? AudioSource.uri(Uri.parse(url), tag: item)],
         initialIndex: 0,
         initialPosition: Duration.zero,
       );
-    } catch (_) {
+    } catch (e) {
       if (await abandoned()) return;
+      if (e is! PlayerInterruptedException) await _settleFailedLoad();
       rethrow;
     }
     if (await abandoned()) return;
+    _armed = true;
     _initEqualizer();
     _playIntent = true;
     await _reclaimFocusIfLost();
@@ -600,7 +667,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
     // Discover's loading spinner going for the whole song. The song is
     // loaded by now; loading errors were thrown above.
     unawaited(
-      _player.play().catchError((Object e) {
+      _play().catchError((Object e) {
         if (kDebugMode) debugPrint('Discover playback stopped: $e');
       }),
     );
@@ -688,6 +755,9 @@ class AudioPlayerHandler extends BaseAudioHandler {
         (mediaItem.value != null && mediaItem.value!.id != id);
     if (takenOver()) return;
     _playIntent = false;
+    _live = false;
+    _armed = false;
+    _endRecovery();
     // Gone from the mini player at once; stopping can take a moment.
     mediaItem.add(null);
     await _player.stop();
@@ -704,6 +774,8 @@ class AudioPlayerHandler extends BaseAudioHandler {
       _loadedSongs = null;
       _emitSnapshot();
     }
+    // Already idle after a failure, stop() reports nothing: say it here.
+    _broadcastState();
   }
 
   Future<void> playNext() => skipToNext();
@@ -771,13 +843,13 @@ class AudioPlayerHandler extends BaseAudioHandler {
   Future<void> skipToNext() async {
     // Nothing loaded but songs are queued (a restored queue): start them.
     if (_queueMode && !_sourcesLoaded && await _startFromQueue()) return;
-    await _player.seekToNext();
+    await _changeSong(_player.seekToNext);
   }
 
   @override
   Future<void> skipToPrevious() async {
     if (_queueMode && !_sourcesLoaded && await _startFromQueue()) return;
-    await _player.seekToPrevious();
+    await _changeSong(_player.seekToPrevious);
   }
 
   @override
@@ -785,12 +857,14 @@ class AudioPlayerHandler extends BaseAudioHandler {
     if (_queueMode) {
       if (!_sourcesLoaded && await _startFromQueue()) return;
       // The published queue is the real play order, so this is a player index.
+      await _dropRecovery();
       await _run(() => _player.seek(Duration.zero, index: index));
       return _startPlayback();
     }
     if (_songs.isEmpty && index >= 0 && index < _player.sequence.length) {
       // The queue was loaded without the app's own list (the setting was just
       // switched off): the sheet's indices are player indices.
+      await _dropRecovery();
       await _player.seek(Duration.zero, index: index);
       return _startPlayback();
     }
@@ -800,8 +874,24 @@ class AudioPlayerHandler extends BaseAudioHandler {
   @override
   Future<void> play() async {
     _playIntent = true;
+    // Asked for by hand: a fresh attempt with a fresh budget.
+    final dropped = _endRecovery(hold: true);
+    _policy.reset();
+    final loaded = _player.sequence.isNotEmpty;
+    if (loaded) _live = true;
     await _reclaimFocusIfLost(freshOutput: true);
-    return _player.play();
+    if (!_playIntent) return;
+    if (loaded &&
+        (dropped || _player.processingState == ProcessingState.idle)) {
+      // After a failure just_audio can be idle yet "playing", where play()
+      // does nothing: stop first, so it loads again.
+      _armed = true;
+      await _player.stop();
+      if (!_playIntent) return;
+      await _seekToKept();
+      if (!_playIntent) return;
+    }
+    return _play();
   }
 
   /// After another app took audio focus, drop Noir Player's old focus
@@ -818,6 +908,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
   Future<void> _reclaimFocusIfLost({bool freshOutput = false}) async {
     if (!_focusInterrupted) return;
     _focusInterrupted = false;
+    _focusElsewhere = false;
     try {
       await (await AudioSession.instance).setActive(false);
     } catch (e) {
@@ -838,6 +929,8 @@ class AudioPlayerHandler extends BaseAudioHandler {
   Future<void> pause() {
     _playIntent = false;
     _saveLastSong();
+    // A reload may have stopped the player, where pause() does nothing.
+    if (_recovering) return _settle();
     return _player.pause();
   }
 
@@ -848,7 +941,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
   Future<void> click([MediaButton button = MediaButton.media]) async {
     switch (button) {
       case MediaButton.media:
-        return _player.playing ? pause() : play();
+        return _player.playing || _recovering ? pause() : play();
       case MediaButton.next:
         return skipToNext();
       case MediaButton.previous:
@@ -858,7 +951,14 @@ class AudioPlayerHandler extends BaseAudioHandler {
 
   @override
   Future<void> seek(Duration position) async {
-    await _player.seek(position);
+    _trackPosition();
+    _keptPosition = position;
+    if (_recovering) {
+      // The reload goes there; seeking now would fight it.
+      _broadcastState();
+    } else {
+      await _player.seek(position);
+    }
     _saveLastSong(); // a seek while paused is otherwise not remembered
   }
 
@@ -870,11 +970,10 @@ class AudioPlayerHandler extends BaseAudioHandler {
 
   Future<void> _seekBy(Duration offset) async {
     final duration = _player.duration ?? Duration.zero;
-    var target = _player.position + offset;
+    var target = _resumePosition + offset;
     if (target < Duration.zero) target = Duration.zero;
     if (duration > Duration.zero && target > duration) target = duration;
-    await _player.seek(target);
-    _saveLastSong();
+    await seek(target);
   }
 
   /// Change playback speed and persist it.
@@ -906,7 +1005,11 @@ class AudioPlayerHandler extends BaseAudioHandler {
   Future<void> stop() async {
     _playIntent = false;
     _saveLastSong();
+    _live = false;
+    _armed = false;
+    _endRecovery();
     await _player.stop();
+    _broadcastState(); // idle: the one time the session should go
     await super.stop();
   }
 
@@ -931,13 +1034,19 @@ class AudioPlayerHandler extends BaseAudioHandler {
       session.interruptionEventStream.listen((event) {
         // A loss of focus starts an interruption; regaining it ends one.
         _focusInterrupted = event.begin;
+        _focusElsewhere =
+            event.begin && event.type != AudioInterruptionType.duck;
+        if (_focusElsewhere && _recovering) unawaited(_settle());
         if (!event.begin &&
             event.type == AudioInterruptionType.pause &&
             _playIntent &&
             _settings.resumeAfterCall) {
-          _player.play();
+          unawaited(_resume());
         }
       });
+      // Headphones or car Bluetooth gone: just_audio pauses; nothing here may
+      // start playing again on the phone's speaker.
+      session.becomingNoisyEventStream.listen((_) => unawaited(pause()));
     } catch (e) {
       debugPrint('❌ Audio session config failed: $e');
     }
@@ -963,7 +1072,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
       'album': item.album,
       'path': path,
       'durationMs': item.duration?.inMilliseconds,
-      'positionMs': _player.position.inMilliseconds,
+      'positionMs': _resumePosition.inMilliseconds,
     });
     SharedPreferences.getInstance().then((p) => p.setString(_kLastSong, data));
   }
@@ -1002,11 +1111,13 @@ class AudioPlayerHandler extends BaseAudioHandler {
         });
       } else {
         queue.add([item]);
+        _live = true;
         await _player.setAudioSources(
           [AudioSource.uri(Uri.file(path), tag: item)],
           initialIndex: 0,
           initialPosition: position,
         );
+        _armed = true;
         _initEqualizer();
         // The next library tap rebuilds the real queue.
         _sourceMatchesQueue = false;
@@ -1165,11 +1276,15 @@ class AudioPlayerHandler extends BaseAudioHandler {
     if (initial < 0) return;
     _loaded = [for (final e in kept) e.uid];
     _sourcesLoaded = false;
+    await _dropRecovery();
+    _live = true;
+    _armed = false;
     await _player.setAudioSources(
       sources,
       initialIndex: initial,
       initialPosition: position,
     );
+    _armed = true;
     _sourcesLoaded = true;
     _initEqualizer();
     _emitSnapshot();
@@ -1283,7 +1398,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
     _playIntent = true;
     await _reclaimFocusIfLost();
     unawaited(
-      _player.play().catchError((Object e) {
+      _play().catchError((Object e) {
         debugPrint('❌ Playback stopped: $e');
       }),
     );
@@ -1313,6 +1428,9 @@ class AudioPlayerHandler extends BaseAudioHandler {
       await _startPlayback();
     } catch (e) {
       debugPrint('❌ Error playing: $e');
+      if (!_armed && e is! PlayerInterruptedException) {
+        await _settleFailedLoad();
+      }
     }
   }
 
@@ -1331,6 +1449,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
         final moved = await _enqueue(() async {
           final i = entry == null ? -1 : _loaded.indexOf(entry.uid);
           if (i < 0) return false;
+          await _dropRecovery();
           await _player.seek(Duration.zero, index: i);
           return true;
         });
@@ -1408,6 +1527,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
       final moved = await _enqueue(() async {
         final i = _sourcesLoaded ? _loaded.indexOf(uid) : -1;
         if (i >= 0) {
+          await _dropRecovery();
           await _player.seek(Duration.zero, index: i);
           return true;
         }
@@ -1416,6 +1536,9 @@ class AudioPlayerHandler extends BaseAudioHandler {
       if (moved) await _startPlayback();
     } catch (e) {
       debugPrint('❌ Error playing queue entry: $e');
+      if (!_armed && e is! PlayerInterruptedException) {
+        await _settleFailedLoad();
+      }
     }
   }
 
@@ -1526,18 +1649,237 @@ class AudioPlayerHandler extends BaseAudioHandler {
     _broadcastState();
   }
 
-  AudioProcessingState _mapState(ProcessingState state) {
-    switch (state) {
-      case ProcessingState.idle:
-        return AudioProcessingState.idle;
-      case ProcessingState.loading:
-        return AudioProcessingState.loading;
-      case ProcessingState.buffering:
-        return AudioProcessingState.buffering;
-      case ProcessingState.ready:
-        return AudioProcessingState.ready;
-      case ProcessingState.completed:
-        return AudioProcessingState.completed;
+  // ---------------------------------------------------------------------------
+  // Recovery
+  //
+  // A fatal player error (a dead stream link, the network gone) or a stall
+  // reloads the current source where it was, while the person still wants to
+  // hear it. [RecoveryPolicy] says when and how often; pausing, stopping,
+  // changing song, losing audio focus or the output calls it off.
+  // ---------------------------------------------------------------------------
+
+  IndexedAudioSource? get _currentSource {
+    final index = _player.currentIndex;
+    final sequence = _player.sequence;
+    return index != null && index >= 0 && index < sequence.length
+        ? sequence[index]
+        : null;
+  }
+
+  /// Remembers how far the current source got: after a failure the player's
+  /// own position can be old.
+  void _trackPosition() {
+    // Frozen during a reload, whose player events don't say where we were.
+    if (_recovering) return;
+    final source = _currentSource;
+    if (source == null) return;
+    if (!identical(source, _keptSource)) {
+      _keptSource = source;
+      _keptPosition = Duration.zero;
     }
+    if (_player.processingState == ProcessingState.ready) {
+      _keptPosition = _player.position;
+    }
+  }
+
+  /// The position to show, save and seek from.
+  Duration get _resumePosition {
+    final broken =
+        _recovering || _player.processingState == ProcessingState.idle;
+    return broken && identical(_currentSource, _keptSource)
+        ? _keptPosition
+        : _player.position;
+  }
+
+  /// Puts a stopped player back where the current source got to. Only while
+  /// not playing: an idle player that is "playing" loads on any seek.
+  Future<void> _seekToKept() async {
+    if (_player.playing || !identical(_currentSource, _keptSource)) return;
+    await _player.seek(_keptPosition, index: _player.currentIndex);
+  }
+
+  /// play(), ending any hold on the published state once the player itself
+  /// says it is playing.
+  Future<void> _play() {
+    if (_player.sequence.isNotEmpty) _live = true;
+    final done = _player.play(); // sets `playing` before it first waits
+    // Unless the new source has already failed and a reload is on its way.
+    if (_retryTimer == null && !_attempting) _recovering = false;
+    _broadcastState();
+    return done;
+  }
+
+  /// Carries on after an interruption.
+  Future<void> _resume() async {
+    if (_player.processingState == ProcessingState.idle) await _seekToKept();
+    if (_playIntent && !_focusElsewhere) await _play();
+  }
+
+  bool get _canRecover =>
+      _armed &&
+      _live &&
+      _playIntent &&
+      !_focusElsewhere &&
+      (_player.playing || _recovering) &&
+      _player.sequence.isNotEmpty;
+
+  /// Once a second: spots a stall, or an idle player no error was heard from.
+  void _watch() {
+    _trackPosition();
+    final state = _player.processingState;
+    final expected =
+        !_recovering &&
+        _canRecover &&
+        state != ProcessingState.completed;
+    _idleTicks = expected && state == ProcessingState.idle ? _idleTicks + 1 : 0;
+    final stalled = _policy.tick(
+      expected: expected,
+      ready: state == ProcessingState.ready,
+      position: _player.position,
+    );
+    if (!stalled && _idleTicks < 3) return;
+    debugPrint('⚠️ Playback stalled (${state.name})');
+    _idleTicks = 0;
+    _onFailure();
+  }
+
+  void _onFailure() {
+    if (!_canRecover || _attempting || _retryTimer != null) return;
+    _trackPosition();
+    final source = _currentSource;
+    final local = source is UriAudioSource && source.uri.isScheme('file');
+    final delay = _policy.onFailure(local: local);
+    if (delay == null) {
+      unawaited(_giveUp());
+      return;
+    }
+    _recovering = true;
+    final gen = _recoveryGen;
+    debugPrint(
+      '🔁 Reload ${_policy.attempts} in ${delay.inMilliseconds} ms, '
+      'from ${_keptPosition.inSeconds} s',
+    );
+    _retryTimer = Timer(delay, () {
+      _retryTimer = null;
+      unawaited(_reload(gen));
+    });
+    _broadcastState();
+  }
+
+  /// Loads the current source again at the kept position and plays it.
+  Future<void> _reload(int gen) async {
+    // Called off (someone else has the player now), or no longer wanted.
+    bool stale() {
+      if (gen != _recoveryGen) return true;
+      if (_canRecover) return false;
+      _endRecovery();
+      _broadcastState();
+      return true;
+    }
+
+    if (stale()) return;
+    _attempting = true;
+    try {
+      // Drops the failed or stuck native player. Also leaves `playing` false,
+      // so the seek doesn't start a load of its own.
+      await _player.stop();
+      if (stale()) return;
+      final position = _keptPosition;
+      await _seekToKept();
+      if (stale()) return;
+      await _player.load().timeout(_kReloadTimeout);
+      if (stale()) return;
+      if (_keptPosition != position) {
+        // Sought while it loaded.
+        await _player.seek(_keptPosition);
+        if (stale()) return;
+      }
+      _attempting = false;
+      debugPrint('✅ Reloaded');
+      unawaited(
+        _play().catchError((Object e) {
+          debugPrint('❌ Playback stopped: $e');
+        }),
+      );
+    } catch (e) {
+      if (gen != _recoveryGen) return;
+      debugPrint('⚠️ Reload failed: $e');
+      _attempting = false;
+      _onFailure();
+    }
+  }
+
+  /// Calls off any reload. True if there was one. With [hold] the published
+  /// state stays "playing" until the caller has started the player again, so
+  /// the service doesn't leave the foreground in between.
+  bool _endRecovery({bool hold = false}) {
+    final was = _recovering;
+    _recoveryGen++;
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _attempting = false;
+    _recovering = hold && was && _playIntent;
+    return was;
+  }
+
+  /// Before another song is chosen: ends recovery, and stops a reload that
+  /// would otherwise swallow the seek or load.
+  Future<bool> _dropRecovery() async {
+    final dropped = _endRecovery(hold: true);
+    _policy.reset();
+    if (dropped) await _player.stop();
+    return dropped;
+  }
+
+  /// A skip, which by itself doesn't start a player recovery had stopped.
+  Future<void> _changeSong(Future<void> Function() move) async {
+    final dropped = await _dropRecovery();
+    try {
+      await move();
+      // Nowhere to skip to: carry on where this song got to.
+      if (dropped) await _seekToKept();
+    } finally {
+      if (dropped) {
+        if (_playIntent) {
+          unawaited(
+            _play().catchError((Object e) {
+              debugPrint('❌ Playback stopped: $e');
+            }),
+          );
+        } else {
+          _recovering = false;
+          _broadcastState();
+        }
+      }
+    }
+  }
+
+  /// Ends recovery paused, keeping the session and the position.
+  Future<void> _settle() async {
+    _endRecovery();
+    final gen = _recoveryGen;
+    try {
+      await _player.stop();
+      if (gen == _recoveryGen) await _seekToKept();
+    } catch (e) {
+      debugPrint('❌ Stopping the reload failed: $e');
+    }
+    _broadcastState();
+  }
+
+  /// The budget is spent: paused, until Play is pressed again.
+  Future<void> _giveUp() async {
+    debugPrint('❌ Giving up after ${_policy.attempts} reloads');
+    _playIntent = false;
+    await _settle();
+    _saveLastSong();
+  }
+
+  /// A new source failed to load: paused, and left to whoever asked for it.
+  Future<void> _settleFailedLoad() async {
+    _playIntent = false;
+    _endRecovery();
+    await _player.pause();
+    _broadcastState();
   }
 }
