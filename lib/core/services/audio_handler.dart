@@ -1802,7 +1802,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
         }),
       );
     } catch (e) {
-      if (gen != _recoveryGen) return;
+      if (stale()) return;
       debugPrint('⚠️ Reload failed: $e');
       _attempting = false;
       _onFailure();
@@ -1879,7 +1879,12 @@ class AudioPlayerHandler extends BaseAudioHandler {
   Future<void> _settleFailedLoad() async {
     _playIntent = false;
     _endRecovery();
-    await _player.pause();
+    try {
+      await _player.pause();
+    } catch (e) {
+      // Must not replace the load error the caller is about to get.
+      debugPrint('❌ Pausing after a failed load: $e');
+    }
     _broadcastState();
   }
 }
