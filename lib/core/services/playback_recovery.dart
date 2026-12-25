@@ -104,6 +104,68 @@ class RecoveryPolicy {
   }
 }
 
+/// Whether the UI should say a stream is reconnecting: it has gone silent
+/// although the person wants to hear it.
+class ReconnectingNotice {
+  ReconnectingNotice({DateTime Function()? now}) : _now = now ?? DateTime.now;
+
+  final DateTime Function() _now;
+
+  /// Rebuffering shorter than this goes unmentioned.
+  static const bufferingAfter = Duration(seconds: 2);
+
+  Object? _source;
+  bool _loaded = false;
+  DateTime? _bufferingSince;
+  bool _shown = false;
+
+  /// Call on every change and about once a second, as time alone can turn the
+  /// notice on. [source] identifies what is loaded, [stream] is false for a
+  /// file on the phone, [wanted] that audio should be coming out, [armed] that
+  /// no new source is being loaded, [recovering] that a reload is under way.
+  bool update({
+    required Object? source,
+    required bool stream,
+    required bool wanted,
+    required bool armed,
+    required bool recovering,
+    required ProcessingState state,
+  }) {
+    if (!identical(source, _source)) {
+      _source = source;
+      _loaded = false;
+      _bufferingSince = null;
+      _shown = false;
+    }
+    final audible = armed && !recovering && state == ProcessingState.ready;
+    if (audible) _loaded = true;
+
+    if (source == null ||
+        !stream ||
+        !wanted ||
+        !armed ||
+        audible ||
+        state == ProcessingState.completed) {
+      _bufferingSince = null;
+      return _shown = false;
+    }
+    if (recovering) {
+      _bufferingSince = null;
+      return _shown = true;
+    }
+    // The player retries by itself while buffering, before any error.
+    if (_loaded && state == ProcessingState.buffering) {
+      final since = _bufferingSince ??= _now();
+      if (_now().difference(since) >= bufferingAfter) _shown = true;
+    } else {
+      _bufferingSince = null;
+    }
+    // Once shown it stays until audio is back, so it doesn't blink between
+    // attempts.
+    return _shown;
+  }
+}
+
 /// The processing state and playing flag to publish to audio_service.
 ///
 /// `idle` makes the Android service drop the media session and notification

@@ -133,6 +133,9 @@ class AudioPlayerHandler extends BaseAudioHandler {
   /// after every await.
   int _recoveryGen = 0;
   final RecoveryPolicy _policy = RecoveryPolicy();
+  final ReconnectingNotice _notice = ReconnectingNotice();
+  final StreamController<bool> _reconnectingCtl = StreamController.broadcast();
+  bool _reconnecting = false;
 
   /// Consecutive watchdog ticks with the player idle but playing.
   int _idleTicks = 0;
@@ -204,6 +207,13 @@ class AudioPlayerHandler extends BaseAudioHandler {
   Stream<Duration> get positionStream => _player.positionStream;
   Stream<Duration?> get durationStream => _player.durationStream;
 
+  /// Whether a stream is silent because its connection was lost. Emits the
+  /// current value first, then only changes.
+  Stream<bool> get reconnectingStream async* {
+    yield _reconnecting;
+    yield* _reconnectingCtl.stream;
+  }
+
   AudioPlayerHandler(this._container) {
     _queueMode = _settings.spotifyQueue;
     _player.setLoopMode(LoopMode.all);
@@ -222,6 +232,8 @@ class AudioPlayerHandler extends BaseAudioHandler {
       _onFailure();
     });
     Timer.periodic(const Duration(seconds: 1), (_) => _watch());
+    // A change of song takes the reconnecting notice down.
+    mediaItem.listen((_) => _updateReconnecting());
 
     // Drive the audio_service playback state (notification, lock screen,
     // system media controls) from just_audio's events.
@@ -293,6 +305,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
 
   void _broadcastState([PlaybackEvent? event]) {
     _trackPosition();
+    _updateReconnecting();
     final shown = publishedState(
       _player.processingState,
       playing: _player.playing,
@@ -928,6 +941,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
   @override
   Future<void> pause() {
     _playIntent = false;
+    _updateReconnecting();
     _saveLastSong();
     // A reload may have stopped the player, where pause() does nothing.
     if (_recovering) return _settle();
@@ -1008,6 +1022,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
     _live = false;
     _armed = false;
     _endRecovery();
+    _updateReconnecting();
     await _player.stop();
     _broadcastState(); // idle: the one time the session should go
     await super.stop();
@@ -1666,6 +1681,32 @@ class AudioPlayerHandler extends BaseAudioHandler {
         : null;
   }
 
+  static bool _isLocal(AudioSource? source) =>
+      source is UriAudioSource && source.uri.isScheme('file');
+
+  /// Publishes [reconnectingStream] when it changes.
+  void _updateReconnecting() {
+    final source = _currentSource;
+    final tag = source?.tag;
+    final value = _notice.update(
+      source: source,
+      stream: !_isLocal(source),
+      // While songs are being swapped the loaded source is not the one shown.
+      wanted:
+          _live &&
+          _playIntent &&
+          (_player.playing || _recovering) &&
+          tag is MediaItem &&
+          tag.id == mediaItem.value?.id,
+      armed: _armed,
+      recovering: _recovering,
+      state: _player.processingState,
+    );
+    if (value == _reconnecting) return;
+    _reconnecting = value;
+    _reconnectingCtl.add(value);
+  }
+
   /// Remembers how far the current source got: after a failure the player's
   /// own position can be old.
   void _trackPosition() {
@@ -1726,6 +1767,8 @@ class AudioPlayerHandler extends BaseAudioHandler {
   /// Once a second: spots a stall, or an idle player no error was heard from.
   void _watch() {
     _trackPosition();
+    // Long buffering sends no events: time alone turns the notice on.
+    _updateReconnecting();
     final state = _player.processingState;
     final expected =
         !_recovering &&
@@ -1746,8 +1789,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
   void _onFailure() {
     if (!_canRecover || _attempting || _retryTimer != null) return;
     _trackPosition();
-    final source = _currentSource;
-    final local = source is UriAudioSource && source.uri.isScheme('file');
+    final local = _isLocal(_currentSource);
     final delay = _policy.onFailure(local: local);
     if (delay == null) {
       unawaited(_giveUp());

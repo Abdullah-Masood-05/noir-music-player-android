@@ -64,12 +64,7 @@ class MiniPlayer extends ConsumerWidget {
                               fontSize: 14,
                             ),
                           ),
-                          Text(
-                            mediaItem.artist ?? '',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.bodySmall,
-                          ),
+                          _Subtitle(artist: mediaItem.artist ?? ''),
                         ],
                       ),
                     ),
@@ -111,6 +106,27 @@ class MiniPlayer extends ConsumerWidget {
     color: primary.withValues(alpha: 0.12),
     child: Icon(Icons.music_note, color: primary),
   );
+}
+
+/// The artist, or that the stream is reconnecting.
+class _Subtitle extends ConsumerWidget {
+  const _Subtitle({required this.artist});
+
+  final String artist;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final reconnecting = ref.watch(reconnectingProvider).value ?? false;
+    final text = Text(
+      reconnecting ? 'Reconnecting…' : artist,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: Theme.of(context).textTheme.bodySmall,
+    );
+    return reconnecting
+        ? Semantics(container: true, liveRegion: true, child: text)
+        : text;
+  }
 }
 
 /// Thin progress line; the only part of the bar that follows the position.

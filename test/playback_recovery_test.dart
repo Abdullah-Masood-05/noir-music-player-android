@@ -165,4 +165,108 @@ void main() {
       ));
     });
   });
+
+  group('ReconnectingNotice', () {
+    late ReconnectingNotice notice;
+    const song = 'song';
+
+    setUp(() => notice = ReconnectingNotice(now: () => now));
+
+    bool update(
+      ProcessingState state, {
+      Object? source = song,
+      bool stream = true,
+      bool wanted = true,
+      bool armed = true,
+      bool recovering = false,
+    }) => notice.update(
+      source: source,
+      stream: stream,
+      wanted: wanted,
+      armed: armed,
+      recovering: recovering,
+      state: state,
+    );
+
+    void load() => expect(update(ProcessingState.ready), isFalse);
+
+    test('buffering is mentioned only after 2 seconds', () {
+      load();
+      expect(update(ProcessingState.buffering), isFalse);
+      wait(1);
+      expect(update(ProcessingState.buffering), isFalse);
+      wait(1);
+      expect(update(ProcessingState.buffering), isTrue);
+    });
+
+    test('short rebuffering is never mentioned', () {
+      load();
+      for (var i = 0; i < 5; i++) {
+        expect(update(ProcessingState.buffering), isFalse);
+        wait(1);
+        expect(update(ProcessingState.buffering), isFalse);
+        expect(update(ProcessingState.ready), isFalse);
+        wait(1);
+      }
+    });
+
+    test('recovery shows at once and stays until audio is back', () {
+      load();
+      expect(update(ProcessingState.idle, recovering: true), isTrue);
+      expect(update(ProcessingState.loading, recovering: true), isTrue);
+      expect(update(ProcessingState.ready, recovering: true), isTrue);
+      // Between one attempt and the next.
+      expect(update(ProcessingState.idle), isTrue);
+      expect(update(ProcessingState.buffering), isTrue);
+      expect(update(ProcessingState.idle, recovering: true), isTrue);
+      expect(update(ProcessingState.ready), isFalse);
+    });
+
+    test('never for a file on the phone', () {
+      update(ProcessingState.ready, stream: false);
+      update(ProcessingState.buffering, stream: false);
+      wait(10);
+      expect(update(ProcessingState.buffering, stream: false), isFalse);
+      expect(
+        update(ProcessingState.idle, stream: false, recovering: true),
+        isFalse,
+      );
+    });
+
+    test('never when paused, stopped or given up', () {
+      load();
+      expect(update(ProcessingState.idle, recovering: true), isTrue);
+      expect(update(ProcessingState.idle, wanted: false), isFalse);
+      update(ProcessingState.buffering, wanted: false);
+      wait(10);
+      expect(update(ProcessingState.buffering, wanted: false), isFalse);
+      // The wait while paused doesn't count after resuming.
+      expect(update(ProcessingState.buffering), isFalse);
+    });
+
+    test('not once the song has completed', () {
+      load();
+      expect(update(ProcessingState.idle, recovering: true), isTrue);
+      expect(update(ProcessingState.completed), isFalse);
+    });
+
+    test('never during a first load', () {
+      update(ProcessingState.loading, armed: false);
+      update(ProcessingState.buffering, armed: false);
+      wait(10);
+      expect(update(ProcessingState.buffering, armed: false), isFalse);
+      // Loaded into the player but not yet heard.
+      update(ProcessingState.buffering);
+      wait(10);
+      expect(update(ProcessingState.buffering), isFalse);
+    });
+
+    test('a change of song takes it down', () {
+      load();
+      expect(update(ProcessingState.idle, recovering: true), isTrue);
+      expect(update(ProcessingState.buffering, source: 'next'), isFalse);
+      wait(10);
+      expect(update(ProcessingState.buffering, source: 'next'), isFalse);
+    });
+  });
 }
