@@ -409,7 +409,7 @@ class _RepeatButton extends ConsumerWidget {
     return IconButton(
       iconSize: 24,
       tooltip: switch (mode) {
-        LoopMode.off => 'Repeat off',
+        LoopMode.off => 'Repeat off: stops after this song',
         LoopMode.one => 'Repeat one',
         LoopMode.all => 'Repeat all',
       },

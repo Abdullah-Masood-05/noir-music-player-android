@@ -3,6 +3,16 @@
 Release notes for Noir Player. Each `## [x.y.z] - Title` section becomes the
 notes of the matching GitHub release.
 
+## [2.5.5] - Repeat off stops after the song
+
+### 🔁 Player
+- **Turning repeat off now stops the music when the current song ends**, instead of moving on to the next one. Press Play to hear the song again, or Next to move on.
+- **Songs you added to the queue yourself still play** with repeat off, then the music stops.
+- Repeat all and repeat one work as before.
+
+### 📦 Installing
+- **2.5.5 updates over 2.5.4 in place.** Your playlists, queue and settings stay as they are.
+
 ## [2.5.4] - Discover songs no longer get stuck
 
 ### 🛠️ Fixes
