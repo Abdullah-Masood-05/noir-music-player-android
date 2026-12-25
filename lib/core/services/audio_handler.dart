@@ -1718,11 +1718,14 @@ class AudioPlayerHandler extends BaseAudioHandler {
     if (!_canEnd || _sinceChosen.elapsed < const Duration(seconds: 1)) return;
     final sequence = _player.sequence;
     if (from >= sequence.length || to >= sequence.length) return;
-    final next = sequence[to].tag;
+    final nextUid = switch (sequence[to].tag) {
+      MediaItem(:final extras) => extras?[_kUidExtra] as int?,
+      _ => null,
+    };
     if (!stopsAfterSong(
       _player.loopMode,
       queued: _queueMode ? _model.manual : const [],
-      nextUid: next is MediaItem ? next.extras?[_kUidExtra] as int? : null,
+      nextUid: nextUid,
     )) {
       return;
     }
