@@ -12,6 +12,7 @@ import 'package:on_audio_query/on_audio_query.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/playlist_model.dart';
+import 'end_of_song.dart';
 import 'media_controls.dart';
 import 'now_playing.dart';
 import 'play_queue.dart';
@@ -158,6 +159,20 @@ class AudioPlayerHandler extends BaseAudioHandler {
   bool _restoring = false;
 
   // ---------------------------------------------------------------------------
+  // Repeat off (see "End of a song" below)
+  // ---------------------------------------------------------------------------
+
+  /// True while going back to a song that just ended: the player is briefly on
+  /// the next one, which nothing may show or take from the queue.
+  bool _stopping = false;
+
+  /// Bumped when another song is chosen, which calls off going back.
+  int _endGen = 0;
+
+  /// Time since a song was last chosen, by hand or by a load.
+  final Stopwatch _sinceChosen = Stopwatch()..start();
+
+  // ---------------------------------------------------------------------------
   // Spotify-style queue state (used only while the setting is on)
   // ---------------------------------------------------------------------------
 
@@ -232,6 +247,11 @@ class AudioPlayerHandler extends BaseAudioHandler {
       _onFailure();
     });
     Timer.periodic(const Duration(seconds: 1), (_) => _watch());
+    // Repeat off: stop when a song ends. A move to another song is reported
+    // here before the current-index listeners hear of it, so [_stopping] is
+    // set by the time they run.
+    _player.positionDiscontinuityStream.listen(_onDiscontinuity);
+    _player.processingStateStream.listen(_onProcessingState);
     // A change of song takes the reconnecting notice down.
     mediaItem.listen((_) => _updateReconnecting());
 
@@ -255,6 +275,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
     _player.durationStream.listen(
       (duration) {
         final item = mediaItem.value;
+        if (_stopping) return; // the length of the song after
         if (item != null && duration != null && item.duration != duration) {
           mediaItem.add(item.copyWith(duration: duration));
         }
@@ -304,6 +325,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
   }
 
   void _broadcastState([PlaybackEvent? event]) {
+    if (_stopping) return; // published once back on the song that ended
     _trackPosition();
     _updateReconnecting();
     final shown = publishedState(
@@ -351,7 +373,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
   // ---------------------------------------------------------------------------
 
   Future<void> _updateMediaItemForIndex(int? index) async {
-    if (index == null || index < 0) return;
+    if (index == null || index < 0 || _stopping) return;
 
     // Take the item from the player's own sources: the published queue can be
     // replaced (the Library sets it when it loads) while an older source, such
@@ -767,6 +789,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
         request != _streamRequests ||
         (mediaItem.value != null && mediaItem.value!.id != id);
     if (takenOver()) return;
+    _cancelStopping();
     _playIntent = false;
     _live = false;
     _armed = false;
@@ -904,6 +927,11 @@ class AudioPlayerHandler extends BaseAudioHandler {
       await _seekToKept();
       if (!_playIntent) return;
     }
+    // play() does nothing at the very end of a song: start it again.
+    if (_player.processingState == ProcessingState.completed) {
+      await _player.seek(Duration.zero);
+      if (!_playIntent) return;
+    }
     return _play();
   }
 
@@ -1017,6 +1045,7 @@ class AudioPlayerHandler extends BaseAudioHandler {
 
   @override
   Future<void> stop() async {
+    _cancelStopping();
     _playIntent = false;
     _saveLastSong();
     _live = false;
@@ -1383,7 +1412,8 @@ class AudioPlayerHandler extends BaseAudioHandler {
   /// song that was playing leaves the queue) and brings the playlist back in
   /// line with the model.
   Future<void> _syncTask() async {
-    if (!_queueMode || !_sourcesLoaded) return;
+    // While going back to a song that ended, the queue must not move on.
+    if (!_queueMode || !_sourcesLoaded || _stopping) return;
     final index = _player.currentIndex;
     if (index != null &&
         index < _loaded.length &&
@@ -1665,6 +1695,78 @@ class AudioPlayerHandler extends BaseAudioHandler {
   }
 
   // ---------------------------------------------------------------------------
+  // End of a song
+  //
+  // just_audio can't pause at the end of an item. So with repeat off the player
+  // is left to move on by itself, and is at once paused and sent back to the
+  // start of the song that ended. The last song of the list just completes.
+  // [stopsAfterSong] says when.
+  // ---------------------------------------------------------------------------
+
+  /// Whether a song ending now can have been played to its end.
+  bool get _canEnd =>
+      _live && _armed && !_recovering && !_stopping && _player.playing;
+
+  void _onDiscontinuity(PositionDiscontinuity change) {
+    if (change.reason != PositionDiscontinuityReason.autoAdvance) return;
+    final from = change.previousEvent.currentIndex;
+    final to = change.event.currentIndex;
+    // An edit of the playlist can look like a move to another song, with the
+    // index unchanged. A skip made while another is still under way can look
+    // like the player moving on by itself.
+    if (from == null || to == null || from == to) return;
+    if (!_canEnd || _sinceChosen.elapsed < const Duration(seconds: 1)) return;
+    final sequence = _player.sequence;
+    if (from >= sequence.length || to >= sequence.length) return;
+    final next = sequence[to].tag;
+    if (!stopsAfterSong(
+      _player.loopMode,
+      queued: _queueMode ? _model.manual : const [],
+      nextUid: next is MediaItem ? next.extras?[_kUidExtra] as int? : null,
+    )) {
+      return;
+    }
+    unawaited(_stopAfter(sequence[from]));
+  }
+
+  void _onProcessingState(ProcessingState state) {
+    if (state != ProcessingState.completed || !_canEnd) return;
+    final ended = _currentSource;
+    if (ended == null || !stopsAfterSong(_player.loopMode)) return;
+    unawaited(_stopAfter(ended));
+  }
+
+  /// Pauses, at the start of [ended], which stays the current song.
+  Future<void> _stopAfter(IndexedAudioSource ended) async {
+    final gen = ++_endGen;
+    _stopping = true;
+    _playIntent = false;
+    try {
+      await _player.pause();
+      // After any queue edit under way, which may move the song.
+      await _enqueue(() async {
+        final index = _player.sequence.indexOf(ended);
+        if (gen != _endGen || index < 0) return;
+        await _player.seek(Duration.zero, index: index);
+      });
+    } catch (e) {
+      debugPrint('❌ Stopping after the song failed: $e');
+    }
+    if (gen != _endGen) return;
+    _stopping = false;
+    unawaited(_updateMediaItemForIndex(_player.currentIndex));
+    unawaited(_run(_syncTask));
+    _broadcastState();
+    _saveLastSong();
+  }
+
+  /// Another song was chosen, or playback was stopped.
+  void _cancelStopping() {
+    _endGen++;
+    _stopping = false;
+  }
+
+  // ---------------------------------------------------------------------------
   // Recovery
   //
   // A fatal player error (a dead stream link, the network gone) or a stall
@@ -1867,6 +1969,8 @@ class AudioPlayerHandler extends BaseAudioHandler {
   /// Before another song is chosen: ends recovery, and stops a reload that
   /// would otherwise swallow the seek or load.
   Future<bool> _dropRecovery() async {
+    _cancelStopping();
+    _sinceChosen.reset();
     final dropped = _endRecovery(hold: true);
     _policy.reset();
     if (dropped) await _player.stop();
