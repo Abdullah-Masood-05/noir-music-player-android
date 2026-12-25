@@ -71,6 +71,12 @@ final shuffleEnabledProvider = StreamProvider<bool>((ref) {
   return handler?.shuffleModeStream ?? Stream.value(false);
 });
 
+/// Whether the current stream is silent while the connection is recovered.
+final reconnectingProvider = StreamProvider<bool>((ref) {
+  final handler = ref.watch(audioHandlerProvider);
+  return handler?.reconnectingStream ?? Stream.value(false);
+});
+
 /// The queue in play order, for the "Up next" sheet.
 final upNextProvider = StreamProvider<UpNext>((ref) {
   final handler = ref.watch(audioHandlerProvider);
