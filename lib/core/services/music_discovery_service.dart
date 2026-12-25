@@ -186,6 +186,11 @@ class MusicDiscoveryService {
     return audio;
   }
 
+  /// A new link for [track]'s video [videoId], past the cache: for a stream
+  /// whose link died while it played.
+  Future<YouTubeAudio> refreshAudio(DiscoveredTrack track, String videoId) =>
+      youtubeAudio(track, videoId: videoId);
+
   /// Discover's requests.
   final DiscoverApi _api;
 

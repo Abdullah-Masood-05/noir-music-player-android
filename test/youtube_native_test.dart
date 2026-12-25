@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -255,6 +256,162 @@ void main() {
     final r2 = await YouTubeStreamSource(_audio(length: 3000), no).request();
     await expectLater(_read(r2.stream), throwsA(anything));
     expect(refused, 1);
+  });
+
+  group('YouTubeStreamSource healing itself', () {
+    const short = Duration(milliseconds: 50);
+    const fresh =
+        'https://rr9---sn-fresh.googlevideo.com/videoplayback?expire=2';
+
+    YouTubeAudio link(int length, {String mime = 'audio/mp4'}) => YouTubeAudio(
+      videoId: 'SQdgdWayPhQ',
+      url: fresh,
+      contentLength: length,
+      mime: mime,
+    );
+
+    (int, int) range(http.BaseRequest request) {
+      final m = RegExp(
+        r'bytes=(\d+)-(\d+)',
+      ).firstMatch(request.headers['Range']!)!;
+      return (int.parse(m.group(1)!), int.parse(m.group(2)!));
+    }
+
+    http.StreamedResponse part(Uint8List data, int start, int end) =>
+        http.StreamedResponse(
+          Stream.value(data.sublist(start, end + 1)),
+          206,
+        );
+
+    test('a stalled body times out and resumes where it stopped', () async {
+      final data = _data(3000);
+      final asked = <int>[];
+      final stalled = StreamController<List<int>>();
+      final client = MockClient.streaming((request, _) async {
+        final (start, end) = range(request);
+        asked.add(start);
+        if (asked.length > 1) return part(data, start, end);
+        stalled.add(data.sublist(0, 500));
+        return http.StreamedResponse(stalled.stream, 206);
+      });
+      final source = YouTubeStreamSource(
+        _audio(length: 3000),
+        client,
+        idleTimeout: short,
+        retryDelay: Duration.zero,
+      );
+      final r = await source.request();
+      expect(await _read(r.stream), data);
+      expect(asked, [0, 500]);
+    });
+
+    test('an answer that never comes times out', () async {
+      final data = _data(3000);
+      var calls = 0;
+      final client = MockClient.streaming((request, _) {
+        final (start, end) = range(request);
+        return calls++ == 0
+            ? Completer<http.StreamedResponse>().future
+            : Future.value(part(data, start, end));
+      });
+      final source = YouTubeStreamSource(
+        _audio(length: 3000),
+        client,
+        connectTimeout: short,
+        retryDelay: Duration.zero,
+      );
+      expect(await _read((await source.request()).stream), data);
+      expect(calls, 2);
+    });
+
+    test('a 403 gets a new link and carries on at the same byte', () async {
+      final data = _data(2500000);
+      final seen = <String>[];
+      var refreshes = 0;
+      final client = MockClient.streaming((request, _) async {
+        final (start, end) = range(request);
+        final isNew = request.url.host.contains('fresh');
+        seen.add('${isNew ? 'new' : 'old'} $start');
+        // The first link dies after one chunk.
+        if (!isNew && start > 0) {
+          return http.StreamedResponse(const Stream.empty(), 403);
+        }
+        return part(data, start, end);
+      });
+      final source = YouTubeStreamSource(
+        _audio(),
+        client,
+        refresh: () async {
+          refreshes++;
+          return link(2500000);
+        },
+      );
+      expect(await _read((await source.request()).stream), data);
+      expect(refreshes, 1);
+      expect(seen, [
+        'old 0',
+        'old 1048576',
+        'new 1048576',
+        'new 2097152',
+      ]);
+    });
+
+    test('a new link to another file fails the stream', () async {
+      for (final other in [link(2999), link(3000, mime: 'audio/webm')]) {
+        var calls = 0;
+        final client = MockClient.streaming((_, _) async {
+          calls++;
+          return http.StreamedResponse(const Stream.empty(), 403);
+        });
+        final source = YouTubeStreamSource(
+          _audio(length: 3000),
+          client,
+          refresh: () async => other,
+          retryDelay: Duration.zero,
+        );
+        final r = await source.request();
+        await expectLater(_read(r.stream), throwsA(anything));
+        expect(calls, 1);
+      }
+    });
+
+    test('a request gets only so many new links', () async {
+      var calls = 0;
+      var refreshes = 0;
+      final client = MockClient.streaming((_, _) async {
+        calls++;
+        return http.StreamedResponse(const Stream.empty(), 410);
+      });
+      final source = YouTubeStreamSource(
+        _audio(length: 3000),
+        client,
+        refresh: () async {
+          refreshes++;
+          return link(3000);
+        },
+        retryDelay: Duration.zero,
+      );
+      final r = await source.request();
+      await expectLater(_read(r.stream), throwsA(anything));
+      expect(refreshes, 2);
+      expect(calls, 3);
+    });
+
+    test('a connection that never works ends', () async {
+      var calls = 0;
+      final client = MockClient.streaming((_, _) async {
+        calls++;
+        throw http.ClientException('offline');
+      });
+      final source = YouTubeStreamSource(
+        _audio(length: 3000),
+        client,
+        retryDelay: Duration.zero,
+      );
+      final r = await source.request();
+      await expectLater(_read(r.stream), throwsA(anything));
+      expect(calls, 3);
+    });
   });
 
   group('decodeDownloaded', () {

@@ -210,19 +210,57 @@ class YouTubeNative {
 /// Plays a YouTube stream the way NewPipe's player fetches it: ranged POST
 /// requests with YouTube's headers, in chunks, since one long request gets
 /// slowed to playback speed and YouTube expects its apps' request shape.
+///
+/// A link that dies part-way (it expired, or the phone's address changed) is
+/// replaced through [refresh] and the stream carries on at the same byte.
 class YouTubeStreamSource extends StreamAudioSource {
-  YouTubeStreamSource(this.audio, this._client, {super.tag});
+  YouTubeStreamSource(
+    this.audio,
+    this._client, {
+    this.refresh,
+    this.connectTimeout = const Duration(seconds: 6),
+    this.idleTimeout = const Duration(seconds: 6),
+    this.retryDelay = const Duration(milliseconds: 400),
+    super.tag,
+  }) : _audio = audio;
 
+  /// The audio as first resolved: a new link must be the same file.
   final YouTubeAudio audio;
   final http.Client _client;
+
+  /// Looks the same video up again for a new link.
+  final Future<YouTubeAudio> Function()? refresh;
+
+  /// Limits on waiting for an answer and between pieces of it. ExoPlayer
+  /// gives up on the local proxy after 8 s without data, so a dead
+  /// connection is dropped before that.
+  final Duration connectTimeout;
+  final Duration idleTimeout;
+
+  /// The base wait before asking again after a failure.
+  final Duration retryDelay;
+
+  /// The link in use.
+  YouTubeAudio _audio;
+  Future<void>? _refreshing;
   int _requestNumber = 0;
   int? _length;
 
   static const int _chunk = 1024 * 1024;
+  static const int _maxRefreshes = 2;
+  static const int _maxErrors = 6;
+  static const Duration _refreshTimeout = Duration(seconds: 20);
 
   @override
   Future<StreamAudioResponse> request([int? start, int? end]) async {
-    final length = await _sourceLength();
+    final int length;
+    try {
+      length = await _sourceLength();
+    } catch (e) {
+      // just_audio prints what is thrown, and some errors carry the link.
+      debugPrint('❌ YouTube stream: ${_describe(e)}');
+      throw HttpException(_describe(e));
+    }
     final from = start ?? 0;
     final to = math.min(end ?? length, length);
     return StreamAudioResponse(
@@ -238,41 +276,134 @@ class YouTubeStreamSource extends StreamAudioSource {
     if (_length != null) return _length!;
     if (audio.contentLength > 0) return _length = audio.contentLength;
     // Not given: ask for the first byte and read the size from the answer.
-    final response = await _client.send(
-      youTubeStreamRequest(audio, 0, 0, _requestNumber++),
-    );
-    await response.stream.drain<void>();
+    for (var refreshes = 0; ; refreshes++) {
+      final link = _audio;
+      try {
+        return _length = await _probe(link);
+      } on _Refused catch (e) {
+        if (!e.deadLink || refresh == null || refreshes >= _maxRefreshes) {
+          rethrow;
+        }
+        await _refresh(link);
+      }
+    }
+  }
+
+  /// The size of the file behind [link], asked for with its first byte.
+  Future<int> _probe(YouTubeAudio link) async {
+    final abort = Completer<void>();
+    final response = await _send(link, 0, 0, abort);
+    _discard(response);
+    if (response.statusCode >= 400) throw _refusal(response.statusCode);
     final total = int.tryParse(
       (response.headers['content-range'] ?? '').split('/').last,
     );
     if (total == null || total <= 0) {
-      throw HttpException('YouTube didn\'t give the stream size');
+      throw const _Refused('YouTube didn\'t give the stream size');
     }
-    return _length = total;
+    return total;
+  }
+
+  /// One ranged request on [link]. Completing [abort] drops its connection.
+  Future<http.StreamedResponse> _send(
+    YouTubeAudio link,
+    int start,
+    int end,
+    Completer<void> abort,
+  ) async {
+    final shaped = youTubeStreamRequest(link, start, end, _requestNumber++);
+    final request =
+        http.AbortableRequest(
+            shaped.method,
+            shaped.url,
+            abortTrigger: abort.future,
+          )
+          ..headers.addAll(shaped.headers)
+          ..bodyBytes = shaped.bodyBytes;
+    try {
+      return await _client.send(request).timeout(connectTimeout);
+    } on TimeoutException {
+      abort.complete();
+      rethrow;
+    }
+  }
+
+  /// Closes an answer that won't be read.
+  void _discard(http.StreamedResponse response) {
+    unawaited(
+      response.stream
+          .listen((_) {}, onError: (Object _) {})
+          .cancel()
+          .catchError((Object _) {}),
+    );
+  }
+
+  _Refused _refusal(int status) {
+    debugPrint('⚠️ YouTube stream: HTTP $status');
+    return _Refused(
+      'HTTP $status from YouTube',
+      retry: status >= 500 || status == 408,
+      // Expired, made for another address, or gone.
+      deadLink: const {401, 403, 404, 410}.contains(status),
+    );
+  }
+
+  /// Replaces the dead link [dead]. Requests running together share the
+  /// lookup.
+  Future<void> _refresh(YouTubeAudio dead) async {
+    if (!identical(_audio, dead)) return; // already replaced
+    await (_refreshing ??= _lookUp().whenComplete(() => _refreshing = null));
+  }
+
+  Future<void> _lookUp() async {
+    debugPrint('🔁 YouTube stream: getting a new link');
+    final fresh = await refresh!().timeout(_refreshTimeout);
+    final known =
+        _length ?? (audio.contentLength > 0 ? audio.contentLength : null);
+    // Carrying on at a byte offset only works on the very same file.
+    var same = fresh.mime == audio.mime;
+    if (same && known != null) {
+      final length = fresh.contentLength > 0
+          ? fresh.contentLength
+          : await _probe(fresh);
+      same = length == known;
+    }
+    if (!same) {
+      debugPrint('❌ YouTube stream: the new link is a different file');
+      throw const _Refused(
+        'The new link is a different file',
+        retry: false,
+      );
+    }
+    _audio = fresh;
   }
 
   /// Bytes [from] to [to] (exclusive), one chunk per request. A chunk that
-  /// fails part-way (a dropped connection) is asked for again from where it
-  /// stopped, twice at most; a refusal (HTTP 4xx) ends the stream at once.
+  /// fails part-way (a dropped or stalled connection) is asked for again from
+  /// where it stopped; a dead link is refreshed; any other refusal (HTTP 4xx)
+  /// ends the stream. Every wait and retry is limited, so a request the
+  /// player has abandoned soon ends.
   Stream<List<int>> _bytes(int from, int to) async* {
     var position = from;
-    var failures = 0;
+    var failures = 0; // in a row without a byte
+    var errors = 0; // in all
+    var refreshes = 0;
     while (position < to) {
       final last = math.min(position + _chunk, to) - 1;
       final before = position;
+      final link = _audio;
+      final abort = Completer<void>();
       Object? error;
       try {
-        final response = await _client.send(
-          youTubeStreamRequest(audio, position, last, _requestNumber++),
-        );
+        final response = await _send(link, position, last, abort);
         final status = response.statusCode;
         if (status != 206 && status != 200) {
-          await response.stream.drain<void>();
-          throw _Refused('HTTP $status from YouTube', retry: status >= 500);
+          _discard(response);
+          throw _refusal(status);
         }
         // A whole-file answer starts at byte 0: skip to the position.
         var skip = status == 200 ? position : 0;
-        await for (final chunk in response.stream) {
+        await for (final chunk in response.stream.timeout(idleTimeout)) {
           if (skip >= chunk.length) {
             skip -= chunk.length;
             continue;
@@ -288,30 +419,53 @@ class YouTubeStreamSource extends StreamAudioSource {
           yield part;
           position += part.length;
         }
-        if (position <= last)
+        if (position <= last) {
           throw const _Refused('YouTube stopped sending audio');
-      } on _Refused catch (e) {
-        if (!e.retry) rethrow;
-        error = e;
+        }
       } catch (e) {
         error = e;
+        if (!abort.isCompleted) abort.complete();
       }
       if (error == null) {
         failures = 0;
         continue;
       }
+      if (error is _Refused &&
+          error.deadLink &&
+          refresh != null &&
+          refreshes < _maxRefreshes) {
+        refreshes++;
+        try {
+          await _refresh(link);
+          continue;
+        } catch (e) {
+          // No network for the lookup, say: counts as a failure below.
+          error = e;
+        }
+      }
+      debugPrint('⚠️ YouTube stream at byte $position: ${_describe(error)}');
+      if (error is _Refused && !error.retry) throw error;
       if (position == before) failures++;
-      if (failures > 2) throw error;
-      await Future<void>.delayed(Duration(milliseconds: 400 * (failures + 1)));
+      if (failures > 2 || ++errors > _maxErrors) {
+        throw HttpException(_describe(error));
+      }
+      await Future<void>.delayed(retryDelay * (failures + 1));
     }
   }
+
+  /// What to log for an error: never its text, which may hold the link.
+  static String _describe(Object error) =>
+      error is _Refused ? error.message : '${error.runtimeType}';
 }
 
 class _Refused implements Exception {
-  const _Refused(this.message, {this.retry = true});
+  const _Refused(this.message, {this.retry = true, this.deadLink = false});
 
   final String message;
   final bool retry;
+
+  /// The link itself is no good any more; a new one may be.
+  final bool deadLink;
 
   @override
   String toString() => message;

@@ -225,9 +225,11 @@ class _SeekBar extends ConsumerWidget {
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 8),
           child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(_formatDuration(position), style: theme.textTheme.bodySmall),
+              // Between the times, so it takes no room of its own and stays in
+              // view with the lyrics open.
+              const Expanded(child: _ReconnectingNote()),
               Text(
                 hasDuration ? _formatDuration(total) : '--:--',
                 style: theme.textTheme.bodySmall,
@@ -243,6 +245,40 @@ class _SeekBar extends ConsumerWidget {
     final minutes = duration.inMinutes;
     final seconds = duration.inSeconds % 60;
     return '$minutes:${seconds.toString().padLeft(2, '0')}';
+  }
+}
+
+/// "Reconnecting…" with a small spinner while the stream is silent.
+class _ReconnectingNote extends ConsumerWidget {
+  const _ReconnectingNote();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    if (!(ref.watch(reconnectingProvider).value ?? false)) {
+      return const SizedBox.shrink();
+    }
+    return Semantics(
+      container: true,
+      liveRegion: true,
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          const SizedBox.square(
+            dimension: 12,
+            child: CircularProgressIndicator(strokeWidth: 1.5),
+          ),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              'Reconnecting…',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 

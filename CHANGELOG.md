@@ -3,6 +3,19 @@
 Release notes for Noir Player. Each `## [x.y.z] - Title` section becomes the
 notes of the matching GitHub release.
 
+## [2.5.4] - Discover songs no longer get stuck
+
+### 🛠️ Fixes
+- **Songs carry on after a lost connection.** A Discover song that lost its connection, for example while driving, could freeze until you closed the app. It now gets a new link if it needs one and continues from the same spot.
+- **No signal for a while?** It keeps trying for about 3 minutes, then pauses and keeps your place. Press Play to carry on.
+- **Controls stay available.** The notification, lock screen and car controls no longer switch off when a song fails.
+
+### 🎵 Player
+- **"Reconnecting…"** shows on the player and mini player while a song is getting its connection back.
+
+### 📦 Installing
+- **2.5.4 updates over 2.5.3 in place.** Your playlists, queue and settings stay as they are.
+
 ## [2.5.3] - Cancel in Discover and a cleaner look
 
 ### 🔎 Discover
