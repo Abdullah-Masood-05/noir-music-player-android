@@ -40,7 +40,7 @@ void main() {
     expect(find.text('Shreya'), findsNothing);
     expect(
       tester.getSemantics(find.text('Reconnecting…')),
-      containsSemantics(label: 'Reconnecting…', isLiveRegion: true),
+      isSemantics(label: 'Reconnecting…', isLiveRegion: true),
     );
     expect(tester.getSize(find.byType(MiniPlayer)), size);
 
