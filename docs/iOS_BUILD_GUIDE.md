@@ -14,7 +14,7 @@ Player's server, and users can add their own API keys in **Settings → Discover
 ## 1. How the pipeline works
 
 ```
-push / PR / manual / v* tag
+push to main / pull request / manual
    │
    ▼
 macos-latest runner
@@ -116,9 +116,10 @@ secret is missing. Nothing is ever hardcoded in the repo.
 
 ## 6. Triggering the workflow & downloading the IPA
 
-- **Push** — `git push` to `main`, `feat/**` or `ci/**` triggers it
-  automatically.
-- **Pull request** — opening/updating a PR runs it.
+- **Push to `main`** — triggers it automatically. Pushes to other branches and
+  tags do not.
+- **Pull request** — opening, updating or reopening a PR runs it. Closing or
+  merging one only cancels its build still running.
 - **Manual** — Actions tab → **Build iOS IPA** → Run workflow.
 
 **Download the IPA:** open the workflow run → **Summary** → **Artifacts** →
@@ -126,8 +127,8 @@ download `noir-player-ios-<sha>`.
 
 ## 7. GitHub Releases (iOS)
 
-Pushing a version tag builds the IPA **and** attaches it to that tag's GitHub
-release:
+Pushing a version tag attaches the IPA already built for the tagged commit (its
+push run on `main`, or a manual run) to that tag's GitHub release:
 
 ```bash
 git tag v1.1.3
@@ -146,7 +147,8 @@ artifact; re-run the job once the release exists.
 ## 8. Does CI/CD only work on the `main` branch?
 
 **No.** GitHub Actions runs the workflow file **from the branch that triggered
-it**. There is one quirk:
+it**. A branch is built when it has a pull request, or when run by hand. There
+is one quirk:
 
 - The **"Run workflow" UI button only appears once the workflow file is on the
   default branch** (`main`). On a feature branch you can still run it with the
