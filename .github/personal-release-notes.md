@@ -14,4 +14,4 @@ This build exists only to show Noir Player in **OnePlus / OPPO Live Alerts** (th
 - OnePlus can change its allowlist at any time, so the pill may stop appearing after a system update. OxygenOS 16 shows any music player as a Live Alert, so this build isn't needed there.
 - It doesn't receive in-place updates from the normal Noir Player releases.
 
-**This build:** Noir Player {version} with a test fix for **songs getting stuck**: when a Discover song loses its connection or its link stops working, the player now gets a new link and carries on from the same spot, instead of freezing until the app is closed. After about 3 minutes without a connection it pauses and keeps its place. It updates the previous Noir Player Live build in place — same package name and signing key.
+**This build:** Noir Player {version} with the fix for **songs getting stuck** (a Discover song that loses its connection carries on by itself from the same spot), and now a small **"Reconnecting…"** message on the player and mini player while that happens. It updates the previous Noir Player Live build in place — same package name and signing key.
