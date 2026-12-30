@@ -8,7 +8,8 @@ import 'package:just_audio/just_audio.dart'
 import '../../core/models/discovered_track.dart';
 import '../../core/services/cover_lookup.dart';
 import '../../core/services/discover_api.dart';
-import '../../core/services/youtube_native.dart' show YouTubeStreamSource;
+import '../../core/services/youtube_native.dart'
+    show YouTubeStreamSource, downloadErrorWithVpnHint;
 import '../../core/services/music_discovery_service.dart';
 import '../../core/services/stream_check.dart' show StreamProblem;
 import '../../core/state/covers.dart';
@@ -301,11 +302,17 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
         break;
       case DownloadResult.noSource:
         _showSnack(
-          errorMessage ?? 'No downloadable source found for ${track.name}',
+          errorMessage == null
+              ? 'No downloadable source found for ${track.name}'
+              : downloadErrorWithVpnHint(errorMessage!),
         );
         break;
       case DownloadResult.failed:
-        _showSnack(errorMessage ?? 'Failed to download ${track.name}');
+        _showSnack(
+          errorMessage == null
+              ? 'Failed to download ${track.name}'
+              : downloadErrorWithVpnHint(errorMessage!),
+        );
         break;
       case DownloadResult.permissionDenied:
         _showSnack(

@@ -168,6 +168,87 @@ void main() {
     expect(again.url.toString(), '$_url&rn=9');
   });
 
+  group('downloadErrorWithVpnHint', () {
+    const hint =
+        'A VPN may help: turn one on, or switch its country, and try again.';
+
+    test('suggests a VPN for bot checks, country blocks, rate limits and '
+        'network trouble', () {
+      final bot = friendlyYouTubeError(
+        'SignInConfirmNotBotException: YouTube probably temporarily blocked',
+      );
+      expect(downloadErrorWithVpnHint(bot), '$bot. $hint');
+      final country = friendlyYouTubeError(
+        'GeographicRestrictionException: not available',
+      );
+      expect(downloadErrorWithVpnHint(country), '$country. $hint');
+      final limited = friendlyYouTubeError(
+        'IOException: HTTP 429 from YouTube',
+      );
+      expect(downloadErrorWithVpnHint(limited), '$limited. $hint');
+      final offline = friendlyYouTubeError('UnknownHostException: youtube');
+      expect(downloadErrorWithVpnHint(offline), '$offline. $hint');
+    });
+
+    test('suggests a VPN for unknown errors', () {
+      final unknown = friendlyYouTubeError('ParsingException: odd');
+      expect(
+        downloadErrorWithVpnHint(unknown),
+        "Couldn't get this song from YouTube. (ParsingException: odd). $hint",
+      );
+    });
+
+    test('adds no hint when a VPN cannot help', () {
+      const noMatch = 'No matching YouTube video was found.';
+      const ageLimited =
+          "This song's video is age-restricted on YouTube, so it can't be "
+          'played without signing in. Try another song.';
+      const cancelled = 'Download cancelled.';
+      const noSpace = 'Couldn\'t save this song. (ENOSPC: no space left)';
+      const noSpaceRaw = 'Couldn\'t save this song (No space left on device)';
+      const denied = 'Couldn\'t save this song (Permission denied)';
+      const eacces = 'Couldn\'t save this song (EACCES)';
+      const readOnly = 'Couldn\'t save this song (Read-only file system)';
+      for (final message in [
+        noMatch,
+        ageLimited,
+        cancelled,
+        noSpace,
+        noSpaceRaw,
+        denied,
+        eacces,
+        readOnly,
+      ]) {
+        expect(downloadErrorWithVpnHint(message), message);
+      }
+      expect(
+        downloadErrorWithVpnHint(
+          friendlyYouTubeError('AgeRestrictedContentException'),
+        ),
+        isNot(contains('VPN')),
+      );
+    });
+
+    test('keeps punctuation readable', () {
+      expect(
+        downloadErrorWithVpnHint('Couldn\'t reach YouTube.'),
+        "Couldn't reach YouTube. $hint",
+      );
+      expect(
+        downloadErrorWithVpnHint('Couldn\'t reach YouTube'),
+        "Couldn't reach YouTube. $hint",
+      );
+      expect(
+        downloadErrorWithVpnHint('Something odd (code 7)'),
+        'Something odd (code 7). $hint',
+      );
+      expect(
+        downloadErrorWithVpnHint('Something odd!  '),
+        'Something odd! $hint',
+      );
+    });
+  });
+
   group('YouTubeStreamSource', () {
     test('serves a range in 1 MiB requests', () async {
       final data = _data(2500000);

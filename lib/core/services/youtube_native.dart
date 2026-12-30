@@ -692,6 +692,29 @@ String friendlyYouTubeError(String? raw) {
   return first.isEmpty || plain ? message : '$message (${_short(first, 90)})';
 }
 
+/// Adds a VPN suggestion to a failed download's [message], unless a VPN
+/// can't help (no match, age limit, storage problems, cancelled).
+String downloadErrorWithVpnHint(String message) {
+  const vpnHint = 'A VPN may help: turn one on, or switch its country, and try '
+      'again.';
+  final text = message.trimRight();
+  final low = text.toLowerCase();
+  if (low.contains('no matching youtube video') ||
+      low.contains('age-restricted') ||
+      low.contains('agerestricted') ||
+      low.contains('download cancelled') ||
+      low.contains('enospc') ||
+      low.contains('no space left on device') ||
+      low.contains('eacces') ||
+      low.contains('permission denied') ||
+      low.contains('read-only file system')) {
+    return message;
+  }
+  if (text.isEmpty) return vpnHint;
+  final end = RegExp(r'[.!?…]$').hasMatch(text) ? '' : '.';
+  return '$text$end $vpnHint';
+}
+
 String _firstLine(String text) => text
     .split('\n')
     .map((l) => l.trim())
