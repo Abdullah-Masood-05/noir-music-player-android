@@ -3,6 +3,15 @@
 Release notes for Noir Player. Each `## [x.y.z] - Title` section becomes the
 notes of the matching GitHub release.
 
+## [2.5.6] - Help when a download fails
+
+### ⬇️ Downloads
+- **A failed download now suggests trying a VPN**, because YouTube sometimes blocks a connection or a country. If a VPN is already on, switching its country can help too.
+- The suggestion is left out when a VPN can't help, for example when the phone is full or no matching song was found.
+
+### 📦 Installing
+- **2.5.6 updates over 2.5.5 in place.** Your playlists, queue and settings stay as they are.
+
 ## [2.5.5] - Repeat off stops after the song
 
 ### 🔁 Player
